@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+## [3.7.0] - 2026-10-23
+
 ### Added
 - modules/standard/windows_license_config (v1.2.0 → v1.3.0 / MINOR): **PC のファームウェアに記録されている
   OEM プロダクトキーを読み出してインストールするスクリプト `windows_license_oem_install.ps1`
@@ -74,6 +76,8 @@
   追加した。kernel と既存モジュールは変更していない。
 
 ### Changed
+- dev/template: `REQUIRES_KERNEL` を 3.5.0 → 3.7.0 に更新(CLAUDE.md §F「新規モジュールのテンプレートは
+  現行カーネル版」に同期。3.6.x のリリース時に追随漏れになっていた)。
 - apps/fabriq_operator (session_form.ps1): **セッション開始時のホスト選択で、既定で選ばれている行を無くし、
   明示的な入力を必須にした**（TM t-0113）。従来は自動検出が無いと一覧の先頭行が選択済みになり（検索の
   たびにも先頭の一致行が選ばれる）、そのまま Start Session を押すと、誰も選んでいないホストでキッティングが
