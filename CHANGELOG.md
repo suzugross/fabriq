@@ -15,6 +15,16 @@
 
 ## [Unreleased]
 
+### Added
+- tests: **モジュールデータのパスがオーバーレイの解決関数を通っているかの静的検査**を新設
+  (tests/modules/ModuleDataPaths.Static.tests.ps1 + tests/_helpers/module_data_path_scan.ps1、TM t-0114)。
+  `modules/` 配下の全 .ps1 とモジュールテンプレートを AST で走査し、`$PSScriptRoot` から組み立てた
+  パスが `Resolve-ModuleDataPath` / `Get-ModuleDataFiles` / `Import-ModuleCsv` を通らずに
+  `Test-Path` / 列挙 / 書き込み / helper 呼出 / return に渡る箇所を検出する。手作業の棚卸しで 3 度漏れた
+  (2026-09-16 汎用ランナー、2026-10-23 gpo_config / feature 系 / evidence_config)ための機械化。
+  例外は理由付きの許可リスト(現在は feature 系 2 本の helper のみ。helper 自身が解決していることも検査)。
+  過去に漏れていた修正前の実ファイル 10 本すべてで検出できることを確認済み。
+
 ## [3.7.0] - 2026-10-23
 
 ### Added

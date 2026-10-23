@@ -35,6 +35,9 @@ Write-Host ""
 # Step 1: Load CSV
 # ========================================
 # Resolve the CSV path relative to $PSScriptRoot.
+# Import-ModuleCsv applies the profile data overlay itself (a CSV in the
+# active profile data folder wins over this module folder), so pass the
+# plain module-relative path here.
 # -RequiredColumns lists every column the script must reference.
 # Add any extra columns beyond Enabled / Description here.
 #
@@ -64,8 +67,17 @@ if ($enabledItems.Count -eq 0) {
 # prerequisites so failures surface before any side effect.
 # Delete the entire block when no prerequisite check is needed.
 # ========================================
+# Any other module data path (asset folder, extra CSV, backup / export
+# destination) must go through the overlay resolver so a profile data
+# folder can supply its own copy. Never Test-Path / Get-ChildItem /
+# write a path built from $PSScriptRoot directly:
+#   read a file or folder : Resolve-ModuleDataPath -Path <path>
+#   list several CSVs     : @(Get-ModuleDataFiles -Directory $PSScriptRoot -Filter "x_list*.csv")
+#   write (backup/export) : Resolve-ModuleDataPath -Path <path> -ForWrite
+# tests/modules/ModuleDataPaths.Static.tests.ps1 checks this.
+#
 # Example: working directory existence check
-# $workDir = Join-Path $PSScriptRoot "files"
+# $workDir = Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot "files")
 # if (-not (Test-Path $workDir)) {
 #     Show-Error "'files' directory not found: $workDir"
 #     Write-Host ""

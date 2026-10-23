@@ -276,7 +276,8 @@ PDF 側にフォルダが存在すれば(空でも)PDF 側を使う。空フォ�
   CWD 相対参照を持つ既存バッチを壊すため不採用。
 - 解決系の先例は `odt_config` の `Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot $entry.AssetsFolder)`。
 - 検出コマンド(再発防止): `grep -rn 'Join-Path \$PSScriptRoot \$' modules/ --include=*.ps1 | grep -v Resolve-ModuleDataPath`
-  → 修正後 0 件。
+  → 修正後 0 件。**2026-10-23 以降は §7.6 の静的検査テストに置き換え**(この grep は
+  `-ModuleRoot $PSScriptRoot` のように引数で渡す形や、Test-Path 前置き・列挙・書き込みを拾えない)。
 
 ### 7.3 多 CSV 列挙(Phase 2・§4.4 適用)
 
@@ -294,6 +295,32 @@ PDF 側にフォルダが存在すれば(空でも)PDF 側を使う。空フォ�
 
 - taskbar_config → `..\sysprep_config\source`(**書き**。taskbar_config.ps1:41)
 - printer_delete → `..\printer_driver_config\printer_list.csv`(読み。解決 API が §4.2 で吸収)
+
+### 7.6 追補: 2026-10-23 移行監査で検出した漏れと再発防止(TM t-0114)
+
+棚卸し(2026-08-09)より後に追加されたモジュールと、§7 の検出 grep が拾えない形が漏れていた。
+いずれも kernel 3.7.0 リリース前に修正済み(症状はすべて §8 R1 = 誤った設定セットの無言適用)。
+
+| 対象 | 形 | 対応 |
+|---|---|---|
+| gpo_config | `Get-ChildItem -Path $PSScriptRoot` の列挙 / backup 2 箇所が本体側 | `Get-ModuleDataFiles` / `-ForWrite`(v0.2.0) |
+| windows_feature_config / server_feature_config | `Source` 列の相対パスを `-ModuleRoot $PSScriptRoot` で helper に渡して連結 | helper 内で `Resolve-ModuleDataPath`(各 v0.2.0) |
+| evidence_config | `evidence_list.csv` の Test-Path 前置き(§7.1 と同型の 14 箇所目) | 解決してから Test-Path(v1.9.0) |
+| apps/local_user_setup / desktop_icon_backup_app | `fabriq_app_launcher` から起動されるのに本体パス直書き | `FABRIQ_PROFILE_DATA_DIR` があるときだけ kernel を読み解決 |
+
+**再発防止**: `tests/modules/ModuleDataPaths.Static.tests.ps1`(+ `tests/_helpers/module_data_path_scan.ps1`)。
+`modules/` 配下の全 .ps1 とテンプレートを AST で走査し、`$PSScriptRoot` 由来のパスが代入・
+`Join-Path`・文字列連結を経て、解決 API(`Resolve-ModuleDataPath` / `Get-ModuleDataFiles` /
+`Import-ModuleCsv`)以外のコマンド・.NET API・helper 呼出・return に渡る箇所を検出する。
+フレームワーク資産(`*.ps1` / `lib\` / `tools\` / `module.csv` / `VERSION` 等)と、モジュールツリーの外
+(`..\..\..\` = evidence / logs / apps / kernel)は対象外。例外は理由付き許可リストで管理し、
+古くなった項目と、helper 経由の例外で helper 自身が解決していないものはテストが失敗する。
+走査器の感度は自己確認ケース(過去に漏れた 8 形を検出・正しい 10 イディオムを非検出)で固定し、
+修正前の実ファイル 10 本(gpo_config / gpo_backup / evidence_config / windows_feature_config /
+generic_batch_runner / generic_process_runner / reg_hklm_config / firewall_config /
+desktop_icon_backup / restore)すべてで検出できることを確認済み。
+既知の限界: 分岐を区別しない(テキスト順で直前の代入を採用)/ helper の中身は追わない(呼出側で検出)/
+apps/ は対象外(開発 PC 向けアプリは Studio と役割が重なるため据え置き)。
 
 ---
 
@@ -324,7 +351,7 @@ PDF 側にフォルダが存在すれば(空でも)PDF 側を使う。空フォ�
 | Q3 | pianist の profiles/(UI 操作プロファイル) | per-case 資材か framework 資産か | **裁定済み(2026-08-09): per-case 資材 = PDF 対象**(Studio の Pianist Profile Editor が案件コンテンツとして編集している実態とも整合) |
 | Q4 | フォールバック Warning の表示強度 | Show-Warning / Show-Info | **裁定済み(2026-09-09): Show-Warning**(profile-first 原則の担保) |
 | Q5 | strict mode(フォールバックの Error 化) | マーカーファイル / プロファイル CSV 列 / 不採用 | **裁定済み(2026-09-09): 不採用**。指定方法を選ぶ以前に機能自体を入れない。フォールバックの可視化は Show-Warning + テレメトリ `resolvedFrom` + HTML チェックリスト `Data Set` の 3 点で**最終形**とする(§1 の原則も更新済み) |
-| Q6 | **FabriqStudio のワークスペースモデルとの関係** | (a) 役割分担(ワークスペース = 物理分離、PDF = 同一配備内の設定セット切替) / (b) ワークスペース切替を PDF 切替に統合 | **裁定済み(2026-09-09): (a) + Studio 側タスクを起票**。csv_editor 撤去(§12.5)により **PDF 側 CSV を編集するツールが現状ゼロ**のため優先度が上がった。Studio 側の起票内容は §14.3 参照 |
+| Q6 | **FabriqStudio のワークスペースモデルとの関係** | (a) 役割分担(ワークスペース = 物理分離、PDF = 同一配備内の設定セット切替) / (b) ワークスペース切替を PDF 切替に統合 | **裁定済み(2026-09-09): (a) + Studio 側タスクを起票**。csv_editor 撤去(§12.5)により **PDF 側 CSV を編集するツールが現状ゼロ**のため優先度が上がった。Studio 側の起票内容は §14.3 参照。**2026-10-23: Studio t-0022 で実装済み(レビュー待ち)、§14.3 の更新を参照** |
 
 ### FabriqStudio との関係(2026-08-09 調査)
 
@@ -438,7 +465,7 @@ Get-ModuleDataFiles -Directory <string> -Filter <string>   (FileInfo[] 返却、
 | wallpaper_config / wallpaper_config.ps1 | `$wallpaperDir`(:237) | 相対 FileName 行のみ対象、絶対パス行は無影響 |
 | ppkg_config / ppkg_install_config.ps1 | `$fileDir`(:44) | uninstall は CSV のみ(P1 で解決済み) |
 | manual_kitting_assistant / manual_kitting_assistant.ps1 | `$promptDir`(:99) | |
-| pianist / pianist.ps1 | `$script:profilesRoot`(:147) | Q3 裁定 per-case。Studio の Pianist Editor は本体側を編集するため、PDF 運用時は Studio 側の追随(Q6 起票済み)まで手コピー |
+| pianist / pianist.ps1 | `$script:profilesRoot`(:147) | Q3 裁定 per-case。**2026-10-23 更新**: Studio の Pianist Profile Editor は PDF 対応済み(Studio t-0022。`PianistProfileService` が `IModuleDataResolver.ResolveRead` / `ResolveWrite` で編集先データセットを解決)。当初記載の「本体側を編集するため手コピー」は解消 |
 
 各モジュール VERSION MINOR / REQUIRES_KERNEL 3.7.0 / CHANGELOG 1 行。検証 = パーサ + 「PDF にフォルダあり
 /なし/空」の 3 状態を dev 機でロジック確認(資材の実適用は VM)。
@@ -683,6 +710,10 @@ Q1〜Q6 の全裁定を経て、Phase 4 に**実装すべき項目は残って�
 - 起票理由: csv_editor を撤去対象にした(§12.5)結果、**PDF 側 CSV を編集するツールが現状ゼロ**。
   Studio は本体側を編集し続けるため、PDF 運用を始めると Studio の編集先と fabriq の読み先が乖離する
   (§12.6 敵対検証 #5 が現実になる)。
+  - **2026-10-23 更新(解消)**: Studio t-0022(レビュー待ち)で実装済み。§4.2 写像のミラー
+    `IModuleDataResolver`(`ResolveRead` / `ResolveWrite`)、編集先データセットの選択 `IDataSetContext`、
+    モジュールデータの直書きを禁じる静的検査 `NoHardcodedModulePathsTest` が入り、Pianist Profile を
+    含め PDF 側を編集できる。上の「ツールが現状ゼロ」は記録として残す。
 - Studio 側の実装形(調査済み): Studio は `IWorkspaceService.RootPath` + **ルートからの相対パス**で
   CSV を読み書きする(`ICsvService` / `Services/Master/MasterTargetResolver.cs:26`)ため、差し込み口は
   ほぼ 1 箇所。ただし計画書が当初書いていた「ルートを 1 つ挿し替えるだけ」は**不正確**で、

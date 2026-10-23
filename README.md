@@ -356,7 +356,8 @@ profiles/
 3. `module.csv`、実行スクリプト、設定 CSV を編集
 4. 必要に応じて `preset.csv` を追加
 5. `kernel/common.ps1` の共通関数（`Show-Info` / `New-BatchResult` / `Import-ModuleCsv` 等）を必ず使用
-6. 可能な限り Post-Apply Verification（Step 5.5）を実装
+6. CSV 以外のモジュールデータ（資材フォルダ・複数 CSV の列挙・backup / export の書き先）は、プロファイル別データオーバーレイの解決関数（`Resolve-ModuleDataPath` / `Get-ModuleDataFiles` / `Resolve-ModuleDataPath -ForWrite`）を通す。`$PSScriptRoot` から組み立てたパスを直接 `Test-Path` したり書き込んだりすると、テスト（`tests/modules/ModuleDataPaths.Static.tests.ps1`）で検出されます
+7. 可能な限り Post-Apply Verification（Step 5.5）を実装
 
 開発時のガイドラインは [CLAUDE.md](CLAUDE.md) を参照してください。
 

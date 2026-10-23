@@ -19,6 +19,7 @@
 - 必ず `kernel/common.ps1` の共通関数（`Show-Info`, `Show-Error`, `Show-Success`, `New-ModuleResult` 等）を使用する。
 - **関数を新規実装する前に、必ず `kernel/common.ps1` の既存関数一覧を確認する。** 同等機能が既にあれば独自関数の作成は禁止（例: 管理者権限チェックは `Test-AdminPrivilege`）。
 - モジュール内ローカルヘルパーは、common.ps1 に該当関数が無いことを確認の上、既存モジュールの類似実装（例: `reg_hklm_config` の `Test-RegistryValueMatch`）を参考にする。
+- **モジュールデータのパスはプロファイル別データオーバーレイの解決関数を通す**（契約: `dev/PROFILE_DATA_OVERLAY_PLAN.md` §4）。CSV は `Import-ModuleCsv` が内部で解決するので素のパスでよいが、それ以外——資材フォルダ・`Test-Path` で存在確認する CSV・CSV 列の相対パス（`Resolve-ModuleDataPath`）、複数 CSV の列挙（`Get-ModuleDataFiles`）、backup / export の書き先（`Resolve-ModuleDataPath -ForWrite`）——は `$PSScriptRoot` から組み立てたパスを直接使わない。`tests/modules/ModuleDataPaths.Static.tests.ps1` が静的に検出する（例外は同テストの許可リストに理由付きで登録）。
 
 ### 3. 既存パターンの踏襲（車輪の再発明禁止）
 
