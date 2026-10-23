@@ -370,7 +370,9 @@ $script:CollectedAt = Get-Date
 # absent CSV / missing row / non-0 Enabled -> enabled, preserving prior
 # behavior when the CSV is not provided).
 $script:sectionEnabled = @{}
-$_evListPath = Join-Path $PSScriptRoot 'evidence_list.csv'
+# Resolve before the existence test so a CSV shipped only in the active
+# profile data folder is not skipped.
+$_evListPath = Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot 'evidence_list.csv')
 if (Test-Path $_evListPath) {
     try {
         $_evRows = Import-ModuleCsv -Path $_evListPath

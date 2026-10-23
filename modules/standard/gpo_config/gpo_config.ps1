@@ -31,7 +31,9 @@ Write-Host ""
 # ========================================
 # Step 1: Load CSV (all files matching gpo_list*.csv)
 # ========================================
-$csvFiles = @(Get-ChildItem -Path $PSScriptRoot -Filter "gpo_list*.csv" -File | Sort-Object Name)
+# Enumerated through the data resolver: when the active profile data folder
+# holds any gpo_list*.csv, only those are used (never mixed with this folder).
+$csvFiles = @(Get-ModuleDataFiles -Directory $PSScriptRoot -Filter "gpo_list*.csv")
 
 if ($csvFiles.Count -eq 0) {
     Show-Error "No files matching gpo_list*.csv found"
@@ -275,7 +277,9 @@ $successCount = 0
 $skipCount    = 0
 $failCount    = 0
 $timestamp    = Get-Date -Format "yyyyMMdd_HHmmss"
-$backupDir    = Join-Path (Join-Path $PSScriptRoot "backup") $timestamp
+# Write destination follows the active data set (profile data folder when one is active)
+$backupRoot   = Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot "backup") -ForWrite
+$backupDir    = Join-Path $backupRoot $timestamp
 
 foreach ($scope in $scopes.Values) {
     Write-Host "----------------------------------------" -ForegroundColor White

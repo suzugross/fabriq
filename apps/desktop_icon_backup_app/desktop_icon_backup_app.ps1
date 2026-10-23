@@ -11,6 +11,7 @@
 #
 # Backup location:
 #   modules\extended\desktop_icon_config\backup\
+#   (inside the active profile data folder when launched in a profile run)
 # ========================================
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -39,6 +40,16 @@ $script:regKeyPs    = 'HKCU:\Software\Microsoft\Windows\Shell\Bags\1\Desktop'
 $script:regKeyExport = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\Shell\Bags\1\Desktop'
 $script:backupDir   = Join-Path $PSScriptRoot "..\..\modules\extended\desktop_icon_config\backup"
 $script:backupDir   = [System.IO.Path]::GetFullPath($script:backupDir)
+
+# Profile data overlay: when launched inside a profile run (fabriq_app_launcher),
+# FABRIQ_PROFILE_DATA_DIR is inherited. Resolve the write destination through
+# the kernel so the backup lands where desktop_icon_restore will read it - the
+# same rule as the module's own desktop_icon_backup.ps1. Without a profile
+# context the kernel is not loaded and the path is unchanged.
+if (-not [string]::IsNullOrWhiteSpace($env:FABRIQ_PROFILE_DATA_DIR)) {
+    . (Join-Path $PSScriptRoot "..\..\kernel\common.ps1")
+    $script:backupDir = Resolve-ModuleDataPath -Path $script:backupDir -ForWrite
+}
 
 # ========================================
 # Helper: Separator line

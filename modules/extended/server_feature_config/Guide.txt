@@ -66,6 +66,10 @@ CSV の Source 列は以下のいずれかの書式で指定できます。
   relative\...               | 同上 (leading separator なしも許容)      | payload\winsxs
   (空欄)                     | -Source を渡さない (ローカルストア + WU) | (空)
 
+※ 相対形式は、プロファイル実行中にプロファイル別データフォルダ（PDF）があれば PDF 側の
+  modules\server_feature_config\<相対パス> を優先します（フォルダ単位。無ければ警告を出して
+  本モジュール配下を使用）。メニューからの単発実行では常に本モジュール配下です。
+
 Server feature の -Source は通常、対応する Windows Server インストール
 メディア の sources\sxs フォルダ、または UNC 共有上の同等パスを指します。
 クライアント OS の DISM とは異なり cab 単位の運用ではないため、

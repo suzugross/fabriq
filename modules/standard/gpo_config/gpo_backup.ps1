@@ -9,7 +9,8 @@
 # The raw Registry.pol files and gpt.ini are copied alongside.
 #
 # [NOTES]
-# - Read-only against the system; output goes to backup\<timestamp>\.
+# - Read-only against the system; output goes to backup\<timestamp>\
+#   (inside the active profile data folder when one is active).
 # - Entries using policy directives other than **del. / **delvals.
 #   (e.g. **DeleteKeys) are written with Enabled=0 and flagged.
 # ========================================
@@ -46,7 +47,8 @@ if ($sources.Count -eq 0) {
 # Step 2: Prerequisite check - backup directory
 # ========================================
 $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
-$backupDir = Join-Path (Join-Path $PSScriptRoot "backup") $timestamp
+$backupRoot = Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot "backup") -ForWrite
+$backupDir = Join-Path $backupRoot $timestamp
 try {
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 }

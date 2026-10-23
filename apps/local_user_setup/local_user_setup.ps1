@@ -30,10 +30,20 @@ $fgPrimaryDis = [System.Drawing.Color]::FromArgb(130, 145, 165)
 $fgButton     = [System.Drawing.Color]::White
 
 # ========================================
-# CSV Path (fixed)
+# CSV Path
 # ========================================
 $script:csvPath = Join-Path $PSScriptRoot "..\..\modules\standard\local_user_config\local_user_list.csv"
 $script:csvPath = [System.IO.Path]::GetFullPath($script:csvPath)
+
+# Profile data overlay: when launched inside a profile run (fabriq_app_launcher),
+# FABRIQ_PROFILE_DATA_DIR is inherited. Resolve through the kernel so the wizard
+# reads and writes the same local_user_list.csv that local_user_config will read
+# (profile data folder first, module dir as a warned fallback). Without a
+# profile context the kernel is not loaded and the path is unchanged.
+if (-not [string]::IsNullOrWhiteSpace($env:FABRIQ_PROFILE_DATA_DIR)) {
+    . (Join-Path $PSScriptRoot "..\..\kernel\common.ps1")
+    $script:csvPath = Resolve-ModuleDataPath -Path $script:csvPath
+}
 
 # ========================================
 # State

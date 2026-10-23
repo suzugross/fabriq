@@ -166,6 +166,33 @@
   `-PathType Leaf` に厳格化し、ディレクトリを実行対象と誤認しないようにした。パス解決は事前に
   1 回だけ行って `_ResolvedPath` に保持する形に整理し(`script_looper` と同じパターン)、
   プレビュー一覧と実行ループが別々に解決して食い違う余地を無くした。
+- modules/standard/gpo_config (0.1.0 → 0.2.0 / MINOR、REQUIRES_KERNEL 3.5.0 → 3.7.0): **プロファイル別
+  データオーバーレイに未対応だった**(TM t-0114。オーバーレイの棚卸し後に新設されたため改修対象から漏れていた)。
+  `gpo_list*.csv` の列挙が本体フォルダ基準の `Get-ChildItem` だったため、PDF にだけ置いた CSV は**警告なしに
+  無視され**、本体にだけある CSV は PDF 側と混ざって適用されていた(計画書 §4.4 の all-or-nothing 違反)。
+  列挙を `Get-ModuleDataFiles` に替え、`reg_hklm_config` と同じモジュール単位の all-or-nothing にした。
+  適用前の退避(`gpo_config.ps1`)と `gpo_backup.ps1` の出力先も `Resolve-ModuleDataPath -ForWrite` 経由にし、
+  他の backup 系と同じく有効なデータセット側に書く(§4.6)。オーバーレイ不在時は恒等写像で従来と同一。
+- modules/standard/windows_feature_config (0.1.1 → 0.2.0 / MINOR) / modules/extended/server_feature_config
+  (0.1.1 → 0.2.0 / MINOR)(各 REQUIRES_KERNEL 2.0.0 → 3.7.0): CSV の `Source` 列の**相対パスがモジュール
+  本体側に固定**されていた問題(TM t-0114。`generic_batch_runner` で直した §7.2.1 と同型)。CSV は PDF から
+  読まれるのに、`/payload/dotnetfx35` のような相対指定はモジュール本体の `payload/` を指していた。
+  `Resolve-FeatureSourcePath` の相対分岐を `Resolve-ModuleDataPath` 経由にし、フォルダ単位の
+  all-or-nothing とフォールバック警告が効くようにした。ドライブ指定・UNC の `Source` は従来どおり。
+- modules/standard/evidence_config (1.8.1 → 1.9.0 / MINOR、REQUIRES_KERNEL 2.0.0 → 3.7.0):
+  `evidence_list.csv` の存在確認が解決前のパスに対して行われており、**PDF にだけ置いた CSV が警告なしに
+  無視されて全セクションが実行されていた**(TM t-0114。計画書 §7.1 で直した Test-Path 前置き 13 箇所と同型の
+  14 箇所目)。`Resolve-ModuleDataPath` で解決してから存在確認するように修正。
+- apps/local_user_setup / apps/desktop_icon_backup_app: **キッティング中に `fabriq_app_launcher` から
+  起動されたとき、PDF を無視して本体側のファイルを読み書きしていた**(TM t-0114)。local_user_setup は
+  ウィザードの入力を本体の `local_user_list.csv` に書くため、PDF に同名 CSV があると後続の
+  `local_user_config` は PDF 側を読み、**入力内容が反映されなかった**。desktop_icon_backup_app の出力も
+  本体側に書かれ、PDF 側の restore からは見えなかった。プロファイル実行中は環境変数
+  `FABRIQ_PROFILE_DATA_DIR` が子プロセスに継承されるので、それが設定されているときだけ
+  `kernel/common.ps1` を読み込み、local_user_setup は読み解決(PDF 優先・本体は警告付きフォールバック)、
+  desktop_icon_backup_app は `-ForWrite`(`desktop_icon_backup.ps1` と同じ規則)でパスを決める。
+  単体起動・メニュー起動では kernel を読み込まず、挙動は従来と同一。開発 PC 向けの
+  bloatware_exporter / storeapp_editor / winget_gui は Studio と役割が重なるため対象外(csv_editor と同じ扱い)。
 
 ### Removed
 - kernel/main.ps1 + apps/fabriq_operator (dashboard_form.ps1): **Linear 実行の GUI 導線を撤去**（TM t-0112・

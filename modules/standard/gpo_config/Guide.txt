@@ -51,6 +51,9 @@
      （または C:\Windows\System32\GroupPolicy フォルダを回収して開発機で実行）
   3. backup\<日時>\gpo_list_backup.csv の行を gpo_list.csv に取り込み、
      SettingTitle / PolicyRef を整える
+  ※ プロファイル実行中にプロファイル別データフォルダ（PDF）がある場合、backup\ は PDF 側
+     （profiles\<プロファイル名>\modules\gpo_config\backup\）に作られます。gpo_list*.csv も
+     PDF に 1 本でもあれば PDF 側だけを使います（本モジュール配下とは混ぜません）。
 
 ■ 動作の流れ（Config）
   1. gpo_list*.csv を全て読み込み、有効行を集約

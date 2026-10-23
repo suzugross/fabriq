@@ -77,6 +77,8 @@ function Resolve-FeatureSourcePath {
     # Anything else is treated as module-relative and joined to $ModuleRoot.
     # Leading / or \ is stripped before joining, mirroring the convention
     # used by the sister module windows_feature_config.
+    # The module-relative form goes through the data resolver, so a profile
+    # data folder can ship its own payload folder (folder-level, no merging).
     param(
         [string]$Path,
         [string]$ModuleRoot
@@ -86,7 +88,7 @@ function Resolve-FeatureSourcePath {
         return $Path
     }
     $rel = $Path -replace '^[\\/]+', ''
-    return (Join-Path $ModuleRoot $rel)
+    return (Resolve-ModuleDataPath -Path (Join-Path $ModuleRoot $rel))
 }
 
 function Get-FeatureStateSafely {
