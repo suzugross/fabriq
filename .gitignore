@@ -27,6 +27,14 @@
 !/modules/standard/printer_driver_config/INF/命名規則.txt
 !/modules/standard/printer_driver_config/INF/.gitkeep
 
+# プロファイル別データフォルダ（PDF: profiles/<name>/）はまるごと除外
+# 顧客ごとの CSV（パスワード・ライセンスキーを含み得る）と資材（ドライバ・証明書・
+# 壁紙・backup 等）の置き場で、公開リポジトリに載せてはいけないため。
+# 例外: テスト用フィクスチャ（_test_*）と、PDF ではないツールフォルダ easy_template
+/profiles/*/
+!/profiles/_test_*/
+!/profiles/easy_template/
+
 /evidence/export_history/*
 !/evidence/export_history/.gitkeep
 
