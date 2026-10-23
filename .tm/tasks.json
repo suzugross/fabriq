@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "fabriq",
-  "updatedAt": "2026-10-12T20:05:42+09:00",
+  "updatedAt": "2026-10-23T14:10:56+09:00",
   "tasks": [
     {
       "id": "t-0001",
@@ -992,6 +992,24 @@
       "status": "レビュー待ち",
       "createdAt": "2026-10-09T16:04:32+09:00",
       "updatedAt": "2026-10-12T20:05:42+09:00"
+    },
+    {
+      "id": "t-0112",
+      "title": "Linear 実行の撤去 Phase 1: GUI 導線（[Execute Profile] ボタン）の取り外し",
+      "content": "Linear 実行は廃止する。まずは導線を取り外す（ユーザー指示 2026-10-23）。",
+      "claudeNote": "調査 2026-10-23:\n- Linear の入口は dashboard_form.ps1 の [Execute Profile] ボタン 1 つだけ（+ Linear 専用の AutoPilot チェックボックス）。main.ps1 の \"ExecuteProfile\" ハンドラが受け側。fabriq_ios / easyprofile / commands からは Linear を呼んでいない。\n- ボタン撤去後、v1 resume_state.json（Linear）を新規に書く経路は無くなる（ExecuteModules は ProfilePath 無し = __RESTART__ を skip）。\n- 残すもの（Phase 2 = β で扱う）: Linear resume 経路（現場に残った v1 resume_state を読むため）、Invoke-BatchExecution -ExecutionMode の既定 'Linear'（Modules タブ実行と legacy resume の 2 回目 __RESTART__ で使用）、Save-ResumeState v1、ResumeState.tests の v1 ケース。\n- 注意: main.ps1 の switch の default は Exit-Fabriq。dashboard_form.ps1 と main.ps1 は同じパッチで配る（片方だけだと旧ボタン押下で fabriq が終了する）。\n設計提示済み・承認待ち。\n\n実装 2026-10-23T14:02:01+09:00（コミット b2b488f）:\n- dashboard_form.ps1: [Execute Profile] ボタン・AutoPilot チェックボックス・クリック処理・戻り値の AutoPilot/AutoPilotWaitSec を削除。[Execute (Flex)] を右端（X=458、旧 Execute Profile の位置）へ、View Details を X=358 へ。\n- main.ps1: \"ExecuteProfile\" アクションを削除（理由のコメントを残置）。Linear の再開経路 / -ExecutionMode 既定 'Linear' / resume_state v1 は Phase 2 まで残す。\n- ドキュメント: README（ボタン表・Group 列・FlexProfile 節）、KERNEL_API.md（Group 列の Linear 言及）、TELEMETRY_INTERNAL.md（executionMode）、pianist Guide.txt。CHANGELOG [Unreleased] Removed。\n- 検証: run_tests 741 passed / 0 failed、check_ps1_encoding・check_version とも exit 0。画面外スモーク（Profiles タブのボタン = View Details / Execute (Flex) の 2 つ、Execute (Flex) → Action=FlexProfile、戻り値に AutoPilot キー無し）。\n- 配備: dashboard_form.ps1 と main.ps1 は同じパッチで配る。\n- 次段（Phase 2 = β）: ExecutionMode / v1 resume の撤去は、現場の v1 resume_state が無くなったのを確認してから。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-10-23T13:39:13+09:00",
+      "updatedAt": "2026-10-23T14:10:56+09:00"
+    },
+    {
+      "id": "t-0113",
+      "title": "セッション開始時のホスト選択: 自動検出時以外は既定選択をなくし、明示的な選択を必須にする",
+      "content": "ホストリストは、自動選択時以外は明示的な入力でのホスト選択を必須としたい。既定で選択されたホストのままキッティングを進めてしまう恐れがあるため（ユーザー指示 2026-10-23）。",
+      "claudeNote": "調査 2026-10-23（apps/fabriq_operator/lib/session_form.ps1）:\n- 自動検出（NewPCName = このPC名 → 無ければ __SELF__ 行）が無いとき、先頭行が既定で選択される（refreshHostGrid の Rows[0].Selected = $true）。検索で絞り込むたびにも先頭の一致行が選ばれる。Start Session は選択行をそのまま受け付ける。\n- 実測（画面外フォームで probe）: その 1 行を消すだけでは足りない。DataGridView 自体が (1) ハンドル生成時 (2) フォーカス取得時 (3) 行の作り直し時 に先頭行を自動選択する。\n- 対策案（probe で動作確認済み）: 『確定ホスト』を別に持ち、行クリック（CellClick）だけで更新する。SelectionChanged ではグリッドの選択を常に確定ホストへ戻す（暗黙の選択を打ち消す）。Start Session は確定ホストが表示中かつ選択中のときだけ通す。\n- 範囲外の気づき: 作業者グリッドも先頭行が既定選択（今回は触らない）。hostlist に同じ NewPCName が複数あると自動検出は先頭を黙って採用（既存挙動）。\n設計提示済み・承認待ち。\n\n方針確定 2026-10-23（ユーザーと合意）: 照合は NewPCName の末尾一致のみ（管理 ID は照合しない）。入力 4 文字以上（4 文字未満はフルネーム一致のみ）かつ候補ちょうど 1 台のときだけ確定。行クリックでは選ばない。自動検出は従来どおり。フルネーム入力にしても打ち間違い（連番の隣に当たる）は防げないため、末尾一致 + 確定ホストの大表示を採用。残るリスク = 別系列に同じ末尾があり、かつ目的の PC が未登録のとき。\n\n実装 2026-10-23T14:02:01+09:00（コミット 83a4654）:\n- session_form.ps1: 純関数 Find-SessionAutoHost / Get-SessionHostCandidates / Resolve-SessionHostSelection を追加。フォームは hostState.Selected を唯一の正とし、SelectionChanged で暗黙の選択とクリックを打ち消す。Start Session は確定ホスト = 画面上の選択行のときだけ通す。状態表示 + 確定ホストの大表示を追加（フォーム高 630 → 656）。\n- tests/operator/SessionHostSelect.tests.ps1（22 ケース）を新規追加。\n- 検証: run_tests 741 passed / 0 failed。実フォームを画面外で操作して確認 — 自動検出なし: 表示時・フォーカス時・行クリックで選択されない / Start は止まる / '002' は文字数不足 / '0002' で確定 / '0001'（2 台）は止まる / '0105'（途中一致のみ）は一致なし / 並べ替えても選択維持 / 開始結果 = PC2026010012。自動検出あり: 表示時に確定、入力で上書き、入力を消すと自動検出に戻る。\n- 制約: ENC: で暗号化された NewPCName は照合できない（パスフレーズ入力前。自動検出も同じ）→ 選べずに止まる。作業者一覧の先頭行の既定選択は範囲外として未変更。\n- 残: 実機（または VM コンソール）での目視確認。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-10-23T13:39:13+09:00",
+      "updatedAt": "2026-10-23T14:10:56+09:00"
     }
   ]
 }
