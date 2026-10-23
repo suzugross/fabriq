@@ -158,7 +158,7 @@
 | `Description` | 任意 | 表示・メモ |
 | `Segment` | 任意 | `Import-ModuleCsv` の Segment フィルタ値として渡される |
 | `ErrorMode` | 任意 | AutoPilot 時のエラー処理（空 / `skip` / `retry`） |
-| `Group` | 任意 | FlexProfile dashboard の Groups バーボタンに集約される名前。空文字列はグループ無所属。同一 Group 値の行群を `[Run: <Group>]` ボタンの 1 クリックで `Invoke-BatchExecution` できる。同一 Group 内の Order 順序は保たれる。Linear `[Execute Profile]` は本列を参照しない（無視） |
+| `Group` | 任意 | FlexProfile dashboard の Groups バーボタンに集約される名前。空文字列はグループ無所属。同一 Group 値の行群を `[Run: <Group>]` ボタンの 1 クリックで `Invoke-BatchExecution` できる。同一 Group 内の Order 順序は保たれる |
 
 ### 4.2 特殊マーカー
 | マーカー | 動作 |

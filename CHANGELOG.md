@@ -149,6 +149,16 @@
   プレビュー一覧と実行ループが別々に解決して食い違う余地を無くした。
 
 ### Removed
+- kernel/main.ps1 + apps/fabriq_operator (dashboard_form.ps1): **Linear 実行の GUI 導線を撤去**（TM t-0112・
+  Linear 廃止の第 1 段）。ダッシュボード Profiles タブの `[Execute Profile]` ボタン、それ専用の AutoPilot
+  チェックボックス、main.ps1 の `"ExecuteProfile"` アクションを削除した。プロファイル実行は
+  `[Execute (Flex)]` に一本化し、このボタンを旧 `[Execute Profile]` の位置（右端）へ移した（押し慣れた位置を
+  押しても FlexProfile ダッシュボードが開くだけで、何も実行されない）。**Linear の再開経路・
+  `Invoke-BatchExecution -ExecutionMode` の既定 `'Linear'`・resume_state v1 の保存と読込は残す** — 更新前に
+  `__RESTART__` を跨いで中断した Linear 実行（現場に残った v1 の `resume_state.json`）を再開するため。
+  Modules タブの一括実行も引き続き `executionMode="Linear"` でテレメトリに出る。**`dashboard_form.ps1` と
+  `main.ps1` は同じパッチで配ること**（新しい main.ps1 と古いダッシュボードの組み合わせで旧ボタンを押すと、
+  未知のアクションとして fabriq が終了する）。公開 API・Profile CSV スキーマは変更なし。
 - modules/standard/generic_batch_runner: `batch_list.csv` の `Encoding` 列。必須列として要求しながら
   コード中で一度も参照していない死に列で、PDF 側で CSV を書き起こす際に「機能しない列を書かないと
   読込エラーになる」罠になっていた。列が残っている既存 CSV はそのまま動く(余剰列は無視される)。

@@ -146,7 +146,9 @@ elsewhere and never appear in `_meta.json`.
 i.e., a profile or batch run; absent for single-module GUI clicks):
 - `profileName`: name of the profile being executed (Master_Config01 etc.)
 - `profileOrder`: row Order in the profile CSV (often equal to top-level `order`)
-- `executionMode`: `"Linear"` (Execute Profile) or `"Flex"` (FlexProfile)
+- `executionMode`: `"Flex"` (FlexProfile) or `"Linear"` (Modules-tab batch run, or
+  the resume leg of a pre-retirement Linear profile run; the Linear
+  `[Execute Profile]` button was retired in TM t-0112)
 - `prevModuleName` / `prevModuleStatus`: the previous module in the same batch
   and its outcome. Cross-module dependency analysis ("module X failed when
   prev was Skipped"). Absent for the first module of a batch.

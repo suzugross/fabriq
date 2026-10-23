@@ -2004,47 +2004,10 @@ $script:guiExitRequested = $false
                     -AllModules  $allModules
             }
 
-            "ExecuteProfile" {
-                # Resolve profile modules and execute via existing engine
-                $validation = Resolve-ProfileModules -ProfileCsvPath $guiSelection.ProfilePath -AllModules $allModules
-
-                if ($validation.ValidModules.Count -eq 0) {
-                    Show-Error "No executable modules found in profile"
-                    Wait-KeyPress
-                    continue
-                }
-
-                Show-Info "Executing profile: $($guiSelection.ProfileName)"
-                Write-Host ""
-
-                Invoke-BatchExecution -SelectedModules $validation.ValidModules `
-                    -AutoPilot:$guiSelection.AutoPilot `
-                    -AutoPilotWaitSec $guiSelection.AutoPilotWaitSec `
-                    -ProfilePath $guiSelection.ProfilePath `
-                    -ProfileName $guiSelection.ProfileName `
-                    -FullProfileModules $validation.ValidModules
-
-                # Build result summary for GUI status bar
-                $okCount = @($script:ExecutionResults | Where-Object { $_.Status -eq "Success" -and -not $_.IsRestored }).Count
-                $errCount = @($script:ExecutionResults | Where-Object { $_.Status -eq "Error" -and -not $_.IsRestored }).Count
-                $skipCount = @($script:ExecutionResults | Where-Object { $_.Status -eq "Skipped" -and -not $_.IsRestored }).Count
-                $script:lastGuiResultSummary = "Last: $($guiSelection.ProfileName) - $okCount OK  $errCount NG  $skipCount Skip"
-
-                # Post-profile error check
-                Write-Host ""
-                Show-Separator
-                if ($errCount -gt 0) {
-                    Write-Host "Profile Completed with Errors" -ForegroundColor Yellow
-                    Show-Separator
-                    Write-Host ""
-                    Show-Warning "Some modules had errors."
-                } else {
-                    Write-Host "Profile Execution Completed" -ForegroundColor Green
-                    Show-Separator
-                }
-                Write-Host ""
-                Wait-KeyPress
-            }
+            # The Linear "ExecuteProfile" action (dashboard [Execute Profile])
+            # was retired in TM t-0112; FlexProfile is the only profile
+            # execution path. The Linear resume path above stays so a v1
+            # resume_state.json left by an older kernel still resumes.
 
             "ExecuteModules" {
                 Show-Info "Executing $($guiSelection.SelectedModules.Count) module(s)..."

@@ -16,12 +16,10 @@ function Show-OperatorDashboard {
     )
 
     $result = @{
-        Action             = "Quit"          # ExecuteProfile, FlexProfile, ExecuteModules, NewSession, OpenCsvEditor, OpenEvidence, WindowsUpdate, Restart, Refabriq, HistoryExport, RegenerateChecklist, Manifesto, LaunchApp, AppsMode, Quit
+        Action             = "Quit"          # FlexProfile, ExecuteModules, NewSession, OpenCsvEditor, OpenEvidence, WindowsUpdate, Restart, Refabriq, HistoryExport, RegenerateChecklist, Manifesto, LaunchApp, AppsMode, Quit
         ProfilePath        = ""
         ProfileName        = ""
         SelectedModules    = @()
-        AutoPilot          = $false
-        AutoPilotWaitSec   = 3
         AppName            = ""              # used with Action = LaunchApp
     }
 
@@ -131,28 +129,18 @@ function Show-OperatorDashboard {
 
     $tabProfiles.Controls.Add($profileGrid)
 
-    # Profile options
-    $chkAutoPilot = New-StyledCheckBox -Text "AutoPilot" -X 10 -Y 280 -Width 120 -Checked $true
-    $tabProfiles.Controls.Add($chkAutoPilot)
-
-    # Execute Profile button (Linear path; preserved at original
-    # position for operator muscle memory until the FlexProfile path
-    # is fully validated and Linear is sunset).
-    $btnExecProfile = New-StyledButton -Text "Execute Profile" -X 498 -Y 278 -Width 150 -Height 32 -BgColor $script:bgAccent
-    $btnExecProfile.Font = $script:fontBold
-    $tabProfiles.Controls.Add($btnExecProfile)
-
-    # Execute (Flex) button — FlexProfile state-aware execution.
-    # Placed between [View Details] and [Execute Profile] with the
-    # success-green accent so the new flexible path is visually
-    # distinguishable from the traditional Linear button.
-    $btnExecFlex = New-StyledButton -Text "Execute (Flex)" -X 300 -Y 278 -Width 190 -Height 32 -BgColor $script:bgAdd
+    # Execute (Flex) button - FlexProfile state-aware execution, the only
+    # profile execution path. Sits at the right edge where the retired
+    # Linear [Execute Profile] button was (TM t-0112), so a muscle-memory
+    # click only opens the FlexProfile dashboard - nothing runs until the
+    # operator selects rows there.
+    $btnExecFlex = New-StyledButton -Text "Execute (Flex)" -X 458 -Y 278 -Width 190 -Height 32 -BgColor $script:bgAdd
     $btnExecFlex.Font = $script:fontBold
     $btnExecFlex.ForeColor = $script:fgWhite
     $tabProfiles.Controls.Add($btnExecFlex)
 
-    # View Details button (shifted left to make room for Execute (Flex))
-    $btnViewDetails = New-StyledButton -Text "View Details" -X 200 -Y 278 -Width 92 -Height 32
+    # View Details button
+    $btnViewDetails = New-StyledButton -Text "View Details" -X 358 -Y 278 -Width 92 -Height 32
     $tabProfiles.Controls.Add($btnViewDetails)
 
     # Profile detail display area
@@ -404,25 +392,7 @@ function Show-OperatorDashboard {
         }
     })
 
-    # Execute Profile button (Linear)
-    $btnExecProfile.Add_Click({
-        if ($profileGrid.SelectedRows.Count -eq 0) {
-            [System.Windows.Forms.MessageBox]::Show("Please select a profile.", "fabriq operator", "OK", "Warning") | Out-Null
-            return
-        }
-        $idx = $profileGrid.SelectedRows[0].Index
-        $result.Action = "ExecuteProfile"
-        $result.ProfilePath = $profileGrid.Rows[$idx].Cells["FilePath"].Value
-        $result.ProfileName = $profileGrid.Rows[$idx].Cells["ProfileName"].Value
-        $result.AutoPilot = $chkAutoPilot.Checked
-        $form.Close()
-    })
-
-    # Execute (Flex) button — opens the FlexProfile state-aware dashboard.
-    # AutoPilot intentionally does NOT propagate from this dashboard's
-    # checkbox; FlexProfile dashboard has its own AutoPilot toggle that
-    # defaults OFF (per design). main.ps1's "FlexProfile" handler ignores
-    # $result.AutoPilot.
+    # Execute (Flex) button - opens the FlexProfile state-aware dashboard.
     $btnExecFlex.Add_Click({
         if ($profileGrid.SelectedRows.Count -eq 0) {
             [System.Windows.Forms.MessageBox]::Show("Please select a profile.", "fabriq operator", "OK", "Warning") | Out-Null
