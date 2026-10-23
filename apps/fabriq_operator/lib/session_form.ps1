@@ -2,10 +2,87 @@
 # Fabriq Operator - Session Setup Form
 # ========================================
 # Displays a GUI form for worker selection,
-# host selection (with live search + sort),
+# host selection (narrow-to-one search on the PC name),
 # and master passphrase input.
 # Returns a hashtable with session data or $null if cancelled.
 # ========================================
+
+# ========================================
+# Host selection rules (no UI; pinned by tests/operator/SessionHostSelect.tests.ps1)
+# ========================================
+# A target host is selected only by explicit input (TM t-0113): the host
+# auto-detected for this PC, or search text that narrows the host list to
+# exactly one row. There is no default row - a pre-highlighted first row
+# let the operator start kitting on a host nobody chose.
+# The search text matches the END of NewPCName ("0002" -> PC2026010002),
+# so a fragment never hits the middle of an unrelated name (e.g. "0105"
+# inside PC2026010510 when PC2026010105 is missing from the list).
+# AdminID and the other columns are not matched.
+
+function Find-SessionAutoHost {
+    param(
+        [array]$HostList,
+        [string]$CurrentPCName
+    )
+    if (-not $HostList) { return $null }
+
+    # Pass 1: an explicit hostlist row whose NewPCName equals this PC wins.
+    foreach ($h in $HostList) {
+        if ($h.NewPCName -eq $CurrentPCName) { return $h }
+    }
+    # Pass 2: fall back to a self-referencing row (__SELF__ is by definition
+    # "this PC"), so the operator does not have to hunt for it manually.
+    foreach ($h in $HostList) {
+        if ($h.NewPCName -eq '__SELF__' -or $h.OldPCName -eq '__SELF__') { return $h }
+    }
+    return $null
+}
+
+function Get-SessionHostCandidates {
+    # Rows whose NewPCName ends with the search text (case-insensitive,
+    # surrounding blanks ignored). Empty search text returns every row.
+    # Returns a plain array; callers wrap the call in @().
+    param(
+        [array]$HostList,
+        [string]$SearchText
+    )
+    if (-not $HostList) { return @() }
+    $needle = if ($SearchText) { $SearchText.Trim() } else { '' }
+    if (-not $needle) { return $HostList }
+
+    $matched = @()
+    foreach ($h in $HostList) {
+        if ("$($h.NewPCName)".EndsWith($needle, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $matched += $h
+        }
+    }
+    return $matched
+}
+
+function Resolve-SessionHostSelection {
+    # The host the session form treats as selected, or $null (Start Session
+    # stays blocked). Empty search text falls back to the auto-detected host
+    # ($AutoHost, may be $null). Non-empty search text always governs, even
+    # over the auto-detected host: it selects a host only when exactly one
+    # NewPCName ends with it AND it is at least $MinLength characters or the
+    # whole NewPCName (so short names stay selectable).
+    param(
+        [array]$HostList,
+        [string]$SearchText,
+        $AutoHost = $null,
+        [int]$MinLength = 4
+    )
+    $needle = if ($SearchText) { $SearchText.Trim() } else { '' }
+    if (-not $needle) { return $AutoHost }
+
+    $candidates = @(Get-SessionHostCandidates -HostList $HostList -SearchText $needle)
+    if ($candidates.Count -ne 1) { return $null }
+
+    $only = $candidates[0]
+    $isFullName = "$($only.NewPCName)".Equals($needle, [System.StringComparison]::OrdinalIgnoreCase)
+    if ($needle.Length -lt $MinLength -and -not $isFullName) { return $null }
+    return $only
+}
 
 function Show-SessionSetupForm {
     param(
@@ -24,7 +101,7 @@ function Show-SessionSetupForm {
     }
 
     $form = New-Object System.Windows.Forms.Form
-    Set-FormStyle -Form $form -Title "fabriq operator - Session Setup" -Width 620 -Height 630
+    Set-FormStyle -Form $form -Title "fabriq operator - Session Setup" -Width 620 -Height 656
 
     $yPos = 15
 
@@ -94,14 +171,14 @@ function Show-SessionSetupForm {
     $yPos += 24
 
     # ----------------------------------------
-    # Search / filter row
-    # Scope: AdminID + NewPCName only (case-insensitive substring).
-    # Other columns (OldPCName / EthernetIP / Pin) are intentionally not
-    # searched: OldPCName is often factory-default and not what the
-    # operator remembers, IP ranges vary per site, and Pin may contain
-    # sensitive tokens.
+    # PC name input = the host selection input (TM t-0113).
+    # The operator types the END of the target's PC name (e.g. the last
+    # 4 digits) until exactly one host remains; the grid lists the rows
+    # still matching. Rules: Resolve-SessionHostSelection (top of file).
     # ----------------------------------------
-    $searchLabel = New-StyledLabel -Text "Search:" -X 20 -Y $yPos -Width 60 -Height 22 -FgColor $script:fgDim
+    $minHostInput = 4
+
+    $searchLabel = New-StyledLabel -Text "PC name:" -X 20 -Y $yPos -Width 60 -Height 22 -FgColor $script:fgDim
     $form.Controls.Add($searchLabel)
 
     $searchBox = New-Object System.Windows.Forms.TextBox
@@ -159,99 +236,147 @@ function Show-SessionSetupForm {
     $colPin.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::Automatic
     $hostGrid.Columns.Add($colPin) | Out-Null
 
-    # Track the auto-detected host by OBJECT REFERENCE so it survives the
-    # filter redraws (DataGridView row indices shift when Rows.Clear()+rebuild).
-    $autoSelectedHost = $null
-    if ($HostList -and $HostList.Count -gt 0) {
-        # Pass 1: an explicit hostlist row whose NewPCName equals this PC wins.
-        foreach ($h in $HostList) {
-            if ($h.NewPCName -eq $CurrentPCName) {
-                $autoSelectedHost = $h
-                break
-            }
-        }
-        # Pass 2: fall back to a self-referencing row (__SELF__ is by definition
-        # "this PC"), so the operator does not have to hunt for it manually.
-        if ($null -eq $autoSelectedHost) {
-            foreach ($h in $HostList) {
-                if ($h.NewPCName -eq '__SELF__' -or $h.OldPCName -eq '__SELF__') {
-                    $autoSelectedHost = $h
-                    break
-                }
-            }
-        }
+    # ----------------------------------------
+    # Selection state. $hostState.Selected is the ONLY source of truth for
+    # the target host; the grid highlight merely mirrors it. Tracked by
+    # OBJECT REFERENCE so it survives filter redraws (row indices shift on
+    # Rows.Clear()+rebuild). Held in a hashtable so event handlers can
+    # update it.
+    # ----------------------------------------
+    $autoSelectedHost = Find-SessionAutoHost -HostList $HostList -CurrentPCName $CurrentPCName
+    $hostState = @{
+        Auto     = $autoSelectedHost
+        Selected = $autoSelectedHost
+        Syncing  = $false
     }
 
-    # ----------------------------------------
-    # Filter scriptblock: rebuilds the Host Grid with rows that match the
-    # search text. Stores the source host object in Row.Tag so the Start
-    # handler can resolve selection back to the source host regardless of
-    # sort order or filter state.
-    # ----------------------------------------
-    $refreshHostGrid = {
-        param([string]$searchText)
-
-        $hostGrid.Rows.Clear()
-        $needle = ''
-        if ($searchText) { $needle = $searchText.Trim().ToLowerInvariant() }
-        $matched = 0
-
-        if ($HostList) {
-            foreach ($h in $HostList) {
-                $visible = $true
-                if ($needle) {
-                    $adminId = "$($h.AdminID)".ToLowerInvariant()
-                    $newPc   = "$($h.NewPCName)".ToLowerInvariant()
-                    $visible = ($adminId.Contains($needle)) -or ($newPc.Contains($needle))
-                }
-                if ($visible) {
-                    # Display __SELF__ cells as a friendly placeholder so the
-                    # operator is not shown an opaque token; the raw object
-                    # stays in Row.Tag, so Start-time resolution is unaffected.
-                    $selfLabel = '(this PC)'
-                    $dispOld = if ($h.OldPCName  -eq '__SELF__') { $selfLabel } else { $h.OldPCName }
-                    $dispNew = if ($h.NewPCName  -eq '__SELF__') { $selfLabel } else { $h.NewPCName }
-                    $dispEth = if ($h.EthernetIP -eq '__SELF__') { $selfLabel } else { $h.EthernetIP }
-                    $rowIdx = $hostGrid.Rows.Add($h.AdminID, $dispOld, $dispNew, $dispEth, $h.Pin)
-                    $hostGrid.Rows[$rowIdx].Tag = $h
-                    $matched++
+    # Mirror $hostState.Selected onto the grid highlight. DataGridView
+    # selects its first row on its own (on handle creation, on focus, and
+    # on row rebuild - measured 2026-10-23), and a row click selects too.
+    # Every such change is reverted here, so the highlight never shows a
+    # host the operator did not choose by input.
+    $syncHostGridSelection = {
+        $hostState.Syncing = $true
+        try {
+            $hostGrid.ClearSelection()
+            if ($null -ne $hostState.Selected) {
+                foreach ($r in $hostGrid.Rows) {
+                    if ([object]::ReferenceEquals($r.Tag, $hostState.Selected)) {
+                        $r.Selected = $true
+                        break
+                    }
                 }
             }
         }
-
-        $countLabel.Text = "$matched / $totalHosts"
-
-        if ($hostGrid.Rows.Count -eq 0) { return }
-        $hostGrid.ClearSelection()
-
-        # Empty search + prior auto-detected host => reselect that host.
-        if (-not $needle -and $null -ne $autoSelectedHost) {
-            foreach ($r in $hostGrid.Rows) {
-                if ([object]::ReferenceEquals($r.Tag, $autoSelectedHost)) {
-                    $r.Selected = $true
-                    try { $hostGrid.FirstDisplayedScrollingRowIndex = $r.Index } catch { }
-                    return
-                }
-            }
+        finally {
+            $hostState.Syncing = $false
         }
-
-        # Otherwise (1 match or many), select the first visible row.
-        $hostGrid.Rows[0].Selected = $true
-        try { $hostGrid.FirstDisplayedScrollingRowIndex = 0 } catch { }
     }
-
-    # Initial populate
-    & $refreshHostGrid ''
 
     $form.Controls.Add($hostGrid)
     $yPos += 146
 
-    # Auto-detection hint (shown only when a match was found)
-    if ($null -ne $autoSelectedHost) {
-        $autoLabel = New-StyledLabel -Text "* Auto-detected: $CurrentPCName (matches current PC)" -X 20 -Y $yPos -Width 560 -Height 18 -FgColor ([System.Drawing.Color]::FromArgb(46, 125, 50))
-        $form.Controls.Add($autoLabel)
+    # Selection status (what the input resolved to, or what is missing)
+    $hostOkColor  = [System.Drawing.Color]::FromArgb(46, 125, 50)
+    $hostErrColor = [System.Drawing.Color]::FromArgb(198, 40, 40)
+    $hostStatusLabel = New-StyledLabel -Text "" -X 20 -Y $yPos -Width 560 -Height 18 -FgColor $script:fgHeader
+    $form.Controls.Add($hostStatusLabel)
+    $yPos += 20
+
+    # Target host, shown large so the operator can compare it with the
+    # label on the PC before starting.
+    $targetLabel = New-StyledLabel -Text "" -X 20 -Y $yPos -Width 560 -Height 24 -Font $script:fontLarge -FgColor $script:fgDim
+    $form.Controls.Add($targetLabel)
+    $yPos += 30
+
+    $updateHostStatus = {
+        param([string]$needle, [int]$candidateCount)
+
+        $sel = $hostState.Selected
+        if ($null -ne $sel) {
+            $name = if ($sel.NewPCName -eq '__SELF__') { "(this PC) $CurrentPCName" } else { "$($sel.NewPCName)" }
+            $idPart = if ([string]::IsNullOrWhiteSpace("$($sel.AdminID)")) { "" } else { "   (ID $($sel.AdminID))" }
+            $targetLabel.Text = "Target: $name$idPart"
+            $targetLabel.ForeColor = $hostOkColor
+            $hostStatusLabel.ForeColor = $hostOkColor
+            if (-not $needle) {
+                $hostStatusLabel.Text = "* Auto-detected: $CurrentPCName (matches current PC)"
+            }
+            else {
+                $hostStatusLabel.Text = "* Narrowed to one host"
+            }
+            return
+        }
+
+        $targetLabel.Text = "Target: (none)"
+        $targetLabel.ForeColor = $script:fgDim
+        $hostStatusLabel.ForeColor = $script:fgHeader
+        if (-not $needle) {
+            $hostStatusLabel.Text = "Type the end of the PC name ($minHostInput+ characters) until exactly one host remains."
+        }
+        elseif ($candidateCount -eq 0) {
+            $hostStatusLabel.ForeColor = $hostErrColor
+            $hostStatusLabel.Text = "No PC name ends with '$needle' - the host may be missing from the host list."
+        }
+        elseif ($candidateCount -gt 1) {
+            $hostStatusLabel.Text = "$candidateCount hosts match - keep typing until exactly one remains."
+        }
+        else {
+            $hostStatusLabel.Text = "Type at least $minHostInput characters (or the full PC name)."
+        }
     }
-    $yPos += 24
+
+    # ----------------------------------------
+    # Filter scriptblock: rebuilds the Host Grid with the rows still
+    # matching the PC name input, then resolves the selection. Stores the
+    # source host object in Row.Tag so the Start handler can resolve the
+    # highlight back to the source host regardless of sort order or filter.
+    # ----------------------------------------
+    $refreshHostGrid = {
+        param([string]$searchText)
+
+        $needle = if ($searchText) { $searchText.Trim() } else { '' }
+        $candidates = @(Get-SessionHostCandidates -HostList $HostList -SearchText $needle)
+
+        # Rebuilding rows makes the grid select its first row; suppress the
+        # mirror while rebuilding and re-apply it once below.
+        $hostState.Syncing = $true
+        try {
+            $hostGrid.Rows.Clear()
+            foreach ($h in $candidates) {
+                # Display __SELF__ cells as a friendly placeholder so the
+                # operator is not shown an opaque token; the raw object
+                # stays in Row.Tag, so Start-time resolution is unaffected.
+                $selfLabel = '(this PC)'
+                $dispOld = if ($h.OldPCName  -eq '__SELF__') { $selfLabel } else { $h.OldPCName }
+                $dispNew = if ($h.NewPCName  -eq '__SELF__') { $selfLabel } else { $h.NewPCName }
+                $dispEth = if ($h.EthernetIP -eq '__SELF__') { $selfLabel } else { $h.EthernetIP }
+                $rowIdx = $hostGrid.Rows.Add($h.AdminID, $dispOld, $dispNew, $dispEth, $h.Pin)
+                $hostGrid.Rows[$rowIdx].Tag = $h
+            }
+        }
+        finally {
+            $hostState.Syncing = $false
+        }
+
+        $countLabel.Text = "$($candidates.Count) / $totalHosts"
+
+        $hostState.Selected = Resolve-SessionHostSelection -HostList $HostList -SearchText $needle -AutoHost $hostState.Auto -MinLength $minHostInput
+        & $syncHostGridSelection
+        if ($hostGrid.SelectedRows.Count -gt 0) {
+            try { $hostGrid.FirstDisplayedScrollingRowIndex = $hostGrid.SelectedRows[0].Index } catch { }
+        }
+        & $updateHostStatus $needle $candidates.Count
+    }
+
+    # Any selection change not made by the mirror itself (implicit first-row
+    # selection, row click) is reverted to $hostState.Selected.
+    $hostGrid.Add_SelectionChanged({
+        if (-not $hostState.Syncing) { & $syncHostGridSelection }
+    })
+
+    # Initial populate
+    & $refreshHostGrid ''
 
     # ========================================
     # Master Passphrase Section
@@ -298,7 +423,7 @@ function Show-SessionSetupForm {
         $manualWorkerBox.Text = ""
     })
 
-    # Live host filter on every keystroke in the search box
+    # Live host filter + selection on every keystroke in the PC name box
     $searchBox.Add_TextChanged({
         $msgLabel.Text = ""
         & $refreshHostGrid $searchBox.Text
@@ -347,14 +472,17 @@ function Show-SessionSetupForm {
             return
         }
 
-        # Resolve host via Row.Tag (stable across sort and filter states)
-        if ($hostGrid.SelectedRows.Count -eq 0) {
-            $msgLabel.Text = "Please select a target host."
-            return
-        }
-        $selectedHostObj = $hostGrid.SelectedRows[0].Tag
-        if ($null -eq $selectedHostObj) {
-            $msgLabel.Text = "Invalid host selection."
+        # Resolve host: only an explicitly selected host may start a session
+        # (auto-detected, or the PC name input narrowed to exactly one).
+        # Fail-closed unless the highlighted row IS that host (Row.Tag,
+        # stable across sort and filter states), so what the operator sees
+        # is what gets applied.
+        $selectedHostObj = $hostState.Selected
+        if ($null -eq $selectedHostObj -or
+            $hostGrid.SelectedRows.Count -ne 1 -or
+            -not [object]::ReferenceEquals($hostGrid.SelectedRows[0].Tag, $selectedHostObj)) {
+            $msgLabel.Text = "Select the target host: type the end of its PC name until exactly one host remains."
+            $searchBox.Focus()
             return
         }
         $result.SelectedHost = $selectedHostObj
@@ -391,8 +519,13 @@ function Show-SessionSetupForm {
         $form.Close()
     })
 
-    # Show dialog
-    $form.Add_Shown({ $form.Activate() })
+    # Show dialog. Re-apply the host highlight once the grid is live (the
+    # first-row selection made on handle creation is reverted here at the
+    # latest).
+    $form.Add_Shown({
+        & $syncHostGridSelection
+        $form.Activate()
+    })
     [void]$form.ShowDialog()
     $form.Dispose()
 
