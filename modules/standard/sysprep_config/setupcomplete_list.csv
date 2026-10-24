@@ -12,3 +12,8 @@
 1,64,Command,"rd /Q /S ""C:\Users\Default\AppData\LocalLow""",,Remove LocalLow,
 1,65,Command,"ATTRIB +H ""C:\Users\Default\AppData""",,Rehide AppData,
 1,66,Command,"ATTRIB +H ""C:\Users\Default""",,Rehide Default profile,
+1,900,Command,"reg add ""HKLM\SYSTEM\CurrentControlSet\Services\i8042prt\Parameters"" /v ""LayerDriver JPN"" /t REG_SZ /d kbd106.dll /f",,Japanese keyboard (106/109): layer driver,
+1,901,Command,"reg add ""HKLM\SYSTEM\CurrentControlSet\Services\i8042prt\Parameters"" /v OverrideKeyboardIdentifier /t REG_SZ /d PCAT_106KEY /f",,Japanese keyboard (106/109): identifier,
+1,902,Command,"reg add ""HKLM\SYSTEM\CurrentControlSet\Services\i8042prt\Parameters"" /v OverrideKeyboardType /t REG_DWORD /d 7 /f",,Japanese keyboard (106/109): type,
+1,903,Command,"reg add ""HKLM\SYSTEM\CurrentControlSet\Services\i8042prt\Parameters"" /v OverrideKeyboardSubtype /t REG_DWORD /d 2 /f",,Japanese keyboard (106/109): subtype,
+1,999,Command,shutdown /r /t 3,,Reboot to apply keyboard layout (keep this row last),

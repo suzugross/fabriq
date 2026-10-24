@@ -25,6 +25,18 @@
   例外は理由付きの許可リスト(現在は feature 系 2 本の helper のみ。helper 自身が解決していることも検査)。
   過去に漏れていた修正前の実ファイル 10 本すべてで検出できることを確認済み。
 
+### Fixed
+- modules/standard/sysprep_config: **Windows 11 26H2 で sysprep 後にキーボードの物理配列が英語配列(101/102)になる**
+  事象への対策として、既定の setupcomplete_list.csv に日本語配列の再設定と再起動を追加 (TM t-0115、1.3.0 → 1.3.1)。
+  Order 900〜903 で `HKLM\SYSTEM\CurrentControlSet\Services\i8042prt\Parameters` の 4 値
+  (`LayerDriver JPN`=kbd106.dll / `OverrideKeyboardIdentifier`=PCAT_106KEY / `OverrideKeyboardType`=7 /
+  `OverrideKeyboardSubtype`=2) を書き、Order 999 で `shutdown /r /t 3`。SetupComplete は OOBE の後・初回ログオンの前に
+  動くため、デスクトップ到達前に再起動が 1 回入る。応答ファイルの `InputLocale` は入力方式しか決めず、物理配列を
+  指定できる `LayeredDriver` は windowsPE パス専用のため、sysprep の流れでは SetupComplete で書くしかない。
+  方式は tonebender-controller のイメージプレップで実績のあるもの (同 079b35b、再起動を挟んでデスクトップ到達まで確認済み)。
+  CSV データのみの変更でコードは不変。**既定の動作が変わる点に注意**: SetupComplete の最後に再起動が 1 回入る。
+  英語配列の機種では該当 5 行の Enabled を 0 にする。配布済みツリーには同じ 5 行のコピーが必要。
+
 ## [3.7.0] - 2026-10-23
 
 ### Added

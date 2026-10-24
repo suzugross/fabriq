@@ -165,6 +165,39 @@ Administrator を有効化するには setupcomplete_list.csv で以下の行を
 パスワードを設定する場合は unattend_list.csv の EnableAdministrator と
 AdminPassword を有効化します。
 
+■ 日本語キーボード配列（106/109）の再設定と再起動
+
+Windows 11 26H2 では、sysprep 後にキーボードの物理配列が英語配列
+（101/102）になる事象を確認しています（例: Shift+2 で @ が入力される）。
+unattend.xml の InputLocale=ja-JP が決めるのは入力方式（日本語 IME）だけで、
+物理配列は決めていません。物理配列はレジストリ
+HKLM\SYSTEM\CurrentControlSet\Services\i8042prt\Parameters の 4 値で決まり、
+応答ファイルで指定できる LayeredDriver は windowsPE パス専用のため、
+sysprep の流れでは使えません。
+
+このため、既定の setupcomplete_list.csv では SetupComplete.cmd の最後で
+日本語配列の 4 値を書き込み、再起動します（Order 900〜903、999）。
+SetupComplete は OOBE の後・最初のログオンの前に動くため、デスクトップに
+到達する前に再起動が 1 回入り、再起動後から日本語配列になります。
+
+  1,900,Command,"reg add ""HKLM\...\i8042prt\Parameters"" /v ""LayerDriver JPN"" /t REG_SZ /d kbd106.dll /f",,...
+  1,901,Command,"reg add ""HKLM\...\i8042prt\Parameters"" /v OverrideKeyboardIdentifier /t REG_SZ /d PCAT_106KEY /f",,...
+  1,902,Command,"reg add ""HKLM\...\i8042prt\Parameters"" /v OverrideKeyboardType /t REG_DWORD /d 7 /f",,...
+  1,903,Command,"reg add ""HKLM\...\i8042prt\Parameters"" /v OverrideKeyboardSubtype /t REG_DWORD /d 2 /f",,...
+  1,999,Command,shutdown /r /t 3,,...
+
+  注意:
+    ・再起動の行（Order 999）は必ず最後に置いてください。これより大きい
+      Order の行を足すと、再起動のカウントダウン中に実行されて途中で
+      止まるおそれがあります。
+    ・英語配列キーボードの機種では 900〜903 と 999 の Enabled を 0 に
+      してください。
+    ・DeploySetupComplete=false の場合は SetupComplete.cmd 自体を配置しない
+      ため、この再設定も行われません。
+    ・すでに英語配列になった PC を手作業で直す場合: 設定 > 時刻と言語 >
+      言語と地域 > 日本語の「…」> 言語のオプション > キーボード レイアウト
+      で「日本語キーボード (106/109 キー)」を選び、再起動します。
+
 ■ 前提条件
 ・管理者権限が必要です
 ・sysprep_list.csv の SysprepExe で指定したファイルが存在すること
