@@ -16,6 +16,17 @@
 ## [Unreleased]
 
 ### Added
+- modules/extended/history_destroyer (v1.4.0 → v1.5.0 / MINOR): **PowerShell（PSReadLine）のコマンド履歴ファイル
+  `ConsoleHost_history.txt` を削除対象に追加**（TM t-0112）。`destroy_list.csv` に `PowerShellHistory` グループの
+  `DeletePath` 行を 1 行追加したのみで、`history_destroyer.ps1` のロジックは不変（新規制御フロー・新規状態なし）。
+  削除対象は `%APPDATA%\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt` の単一ファイルで、
+  `Expand-UserEnvironmentVariables` によりログオンユーザーのプロファイルへ解決される。`IfNotFound=Skip` のため
+  履歴ファイル不在の端末では Skip（冪等）、破壊的操作ガード `Test-FabriqProtectedPath` を通過する（9 セグメント・
+  保護ルート非該当）。`fabriq_ios` が既定の PSReadLine 永続化（SaveIncrementally）で `set <col> <secret>` 等の
+  入力行を平文で同ファイルへ残し得る（TM t-0043）ため、納品前クリーンアップでの明示削除を追加した。
+  `(Get-PSReadLineOption).HistorySavePath` の動的解決は、非対話 `-File` 実行では PSReadLine 未ロードで
+  コマンドレットが使用できず当該行が Fail に落ちること、および解決先が fabriq 実行プロセスのユーザーになる
+  ことから採用せず、PSReadLine 既定の固定パスを明示指定した。既定の保存先を改変する運用は想定しない。
 - modules/standard/windows_license_config (v1.2.0 → v1.3.0 / MINOR): **PC のファームウェアに記録されている
   OEM プロダクトキーを読み出してインストールするスクリプト `windows_license_oem_install.ps1`
   （メニュー「Install OEM Product Key」）を追加**（TM t-0110）。`SoftwareLicensingService` の
