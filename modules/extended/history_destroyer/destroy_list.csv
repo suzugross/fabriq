@@ -30,6 +30,7 @@
 1,OfficeUserInfo,OfficeUserInitials,Command,"Remove-ItemProperty -Path ""HKCU:\Software\Microsoft\Office\Common\UserInfo"" -Name ""UserInitials"" -Force -ErrorAction SilentlyContinue",Skip,Office UserInitials,
 1,TaskBar,TaskBarPins,DeletePath,%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\*,Skip,タスクバーピン留めショートカット,
 1,WiFiSSID,WiFiSSID,Special,wifi-ssid,Skip,キッティング用Wi-Fiプロファイル,
+1,PowerShellHistory,PSReadLineHistory,DeletePath,%APPDATA%\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt,Skip,PowerShellコマンド履歴（PSReadLine）,
 1,AutoLogon,AutoAdminLogon,Command,"Set-ItemProperty -Path ""HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"" -Name ""AutoAdminLogon"" -Value ""0"" -Type String -Force",Skip,自動ログオン無効化,
 1,AutoLogon,DefaultUserName,Command,"Remove-ItemProperty -Path ""HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"" -Name ""DefaultUserName"" -Force -ErrorAction SilentlyContinue",Skip,自動ログオンユーザー名,
 1,AutoLogon,DefaultPassword,Command,"Remove-ItemProperty -Path ""HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"" -Name ""DefaultPassword"" -Force -ErrorAction SilentlyContinue",Skip,自動ログオンパスワード（平文）,

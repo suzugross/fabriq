@@ -50,7 +50,7 @@ Windowsの各種履歴・キャッシュ・一時ファイルを一括削除し�
   1,KittingNet-01,キッティング専用AP
   1,Setup-WiFi-Temp,セットアップ用一時SSID
 
-■ 削除される内容（14ステップ）
+■ 削除される内容（15ステップ）
   1. Explorer プロセスの停止
   2. エクスプローラー履歴（最近使ったファイル、ジャンプリスト、各種MRU）
   3. イベントビューアーログ
@@ -64,7 +64,8 @@ Windowsの各種履歴・キャッシュ・一時ファイルを一括削除し�
   11. Windows Search インデックス
   12. サムネイル/アイコンキャッシュ
   13. キッティング用Wi-Fiプロファイル（ssid_list.csv で指定）
-  14. 自動ログオン設定（Winlogon の AutoAdminLogon / DefaultUserName /
+  14. PowerShell コマンド履歴（PSReadLine の ConsoleHost_history.txt）
+  15. 自動ログオン設定（Winlogon の AutoAdminLogon / DefaultUserName /
       DefaultPassword / DefaultDomainName / AutoLogonCount）
 
 ■ 自動ログオン設定の消去（AutoLogon グループ）
@@ -99,6 +100,19 @@ DefaultUserName / DefaultDomainName も削除しません。本グループは�
   "1" のままの場合に throw して当該行を Fail に落とします（fail-closed）。
   権限不足などで削除が黙って失敗した場合に Success と誤報しないための行なので、
   AutoLogon グループを使う場合はこの行も一緒に有効にしてください。
+
+■ PowerShell コマンド履歴の消去（PowerShellHistory グループ）
+PSReadLine が保存する PowerShell のコマンド履歴
+（%APPDATA%\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt）を
+納品前に消去します。fabriq_ios の REPL は既定の履歴永続化（SaveIncrementally）により、
+入力したコマンド（set <列> <秘密値> 等を含む）を平文でこのファイルへ追記し得るため、
+キッティング中に秘密情報が履歴に残る可能性があります。本行はログオンユーザーの
+プロファイル上の当該ファイルを削除対象とします（%APPDATA% はログオンユーザーへ解決）。
+履歴ファイルが無い端末では Skip（冪等）。
+なお (Get-PSReadLineOption).HistorySavePath による動的解決は採用していません。
+非対話（-File）実行では PSReadLine が未ロードで当該コマンドレットが使用できず、
+また解決先が fabriq 実行プロセス側のユーザーになるため、PSReadLine 既定の
+固定パスを明示指定しています。既定の保存先を改変する運用は想定していません。
 
 ■ 動作の流れ
 1. 実行確認（Y/N）
