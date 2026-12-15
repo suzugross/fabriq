@@ -1,0 +1,8 @@
+* text=auto eol=crlf
+*.exe binary
+*.dll binary
+*.pfx binary
+*.cer binary
+*.pol binary
+*.ico binary
+*.reg -text
