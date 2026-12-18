@@ -13,13 +13,269 @@ $INF_DIR = Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot "INF")
 # Helper Functions
 # ========================================
 
+function Get-InfTargetOsInfo {
+    # OS facts used to pick a models section the way setupapi does:
+    # architecture token, version (Major.Minor.Build), ProductType and SuiteMask.
+    # Read once per run (Get-ValidInfFiles is called once per model folder).
+    # If Win32_OperatingSystem cannot be read, the version falls back to
+    # [Environment]::OSVersion and ProductType/SuiteMask stay unknown, so any
+    # section decorated with them is treated as not applicable (safe side).
+    $arch = if ([Environment]::Is64BitOperatingSystem) { "NTamd64" } else { "NTx86" }
+
+    $os = $null
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop | Select-Object -First 1
+    }
+    catch {
+        $os = $null
+    }
+
+    $version = $null
+    $productType = $null
+    $suiteMask = $null
+    if ($os) {
+        $parsed = $null
+        if ([version]::TryParse("$($os.Version)", [ref]$parsed)) {
+            $version = $parsed
+            if ($null -ne $os.ProductType) { $productType = [long]$os.ProductType }
+            if ($null -ne $os.SuiteMask) { $suiteMask = [long]$os.SuiteMask }
+        }
+    }
+    if ($null -eq $version) {
+        $version = [Environment]::OSVersion.Version
+    }
+
+    return [PSCustomObject]@{
+        Arch        = $arch
+        Major       = [long]$version.Major
+        Minor       = [long]$version.Minor
+        Build       = [long][Math]::Max($version.Build, 0)
+        ProductType = $productType
+        SuiteMask   = $suiteMask
+    }
+}
+
+function ConvertFrom-InfDecoration {
+    # Parses the part after the architecture token of a TargetOSVersion
+    # decoration: Major.Minor.ProductType.SuiteMask.Build (all optional from
+    # the right, inner fields may be empty, e.g. "10.0...19041").
+    # Returns $null when the suffix is not a version (e.g. ".Services" of a
+    # DDInstall section), so such sections are never taken for model sections.
+    param([string]$Suffix)
+
+    if ([string]::IsNullOrEmpty($Suffix)) {
+        return [PSCustomObject]@{
+            Undecorated = $true
+            Major       = $null
+            Minor       = $null
+            ProductType = $null
+            SuiteMask   = $null
+            Build       = $null
+        }
+    }
+
+    $fields = $Suffix.Split('.')
+    if ($fields.Count -gt 5) { return $null }
+
+    $values = @($null, $null, $null, $null, $null)
+    for ($i = 0; $i -lt $fields.Count; $i++) {
+        $f = $fields[$i].Trim()
+        if ($f -eq '') { continue }
+        if ($f -match '^\d+$') {
+            $values[$i] = [long]$f
+        }
+        elseif ($f -match '^0[xX][0-9A-Fa-f]+$') {
+            $values[$i] = [Convert]::ToInt64($f.Substring(2), 16)
+        }
+        else {
+            return $null
+        }
+    }
+
+    # A version decoration must name at least the major version
+    if ($null -eq $values[0]) { return $null }
+
+    return [PSCustomObject]@{
+        Undecorated = $false
+        Major       = $values[0]
+        Minor       = $values[1]
+        ProductType = $values[2]
+        SuiteMask   = $values[3]
+        Build       = $values[4]
+    }
+}
+
+function Test-InfDecorationApplies {
+    # True when a decorated models section may be used on this OS:
+    # Major.Minor (and Build, when given) not newer than the OS, ProductType
+    # equal to the OS ProductType and SuiteMask bits present in the OS, when given.
+    param(
+        [PSCustomObject]$Decoration,
+        [PSCustomObject]$OsInfo
+    )
+
+    if ($null -eq $Decoration -or $Decoration.Undecorated) { return $false }
+
+    $minor = if ($null -ne $Decoration.Minor) { $Decoration.Minor } else { 0 }
+    if ($Decoration.Major -gt $OsInfo.Major) { return $false }
+    if ($Decoration.Major -eq $OsInfo.Major -and $minor -gt $OsInfo.Minor) { return $false }
+
+    if ($null -ne $Decoration.Build -and $Decoration.Build -gt $OsInfo.Build) { return $false }
+
+    if ($null -ne $Decoration.ProductType) {
+        if ($null -eq $OsInfo.ProductType) { return $false }
+        if ($Decoration.ProductType -ne $OsInfo.ProductType) { return $false }
+    }
+
+    if ($null -ne $Decoration.SuiteMask -and $Decoration.SuiteMask -ne 0) {
+        if ($null -eq $OsInfo.SuiteMask) { return $false }
+        if (($OsInfo.SuiteMask -band $Decoration.SuiteMask) -ne $Decoration.SuiteMask) { return $false }
+    }
+
+    return $true
+}
+
+function Test-InfIsPrinterClass {
+    # False only when the [Version] section declares a setup class that is not
+    # Printer (ClassGUID first, Class name when no GUID literal is given).
+    # An INF that declares neither is kept, as before this check existed.
+    # Example of an excluded INF: EPSON's E_WGENEP.INF (Class=USB), shipped
+    # next to the printer INF through CopyINF.
+    param([string[]]$Lines)
+
+    # Setup class GUID of printers
+    $printerClassGuid = '{4D36E979-E325-11CE-BFC1-08002BE10318}'
+
+    $inVersion = $false
+    $classGuid = $null
+    $className = $null
+
+    foreach ($line in $Lines) {
+        $trimmed = $line.Trim()
+
+        if ($trimmed -match '^\[') {
+            if ($inVersion) { break }
+            $inVersion = ($trimmed -match '^\[Version\]')
+            continue
+        }
+        if (-not $inVersion) { continue }
+
+        if ($trimmed -match '^ClassGUID\s*=\s*(\{[0-9A-Fa-f-]+\})') {
+            $classGuid = $Matches[1]
+        }
+        elseif ($trimmed -match '^Class\s*=\s*"?([^";\s]+)') {
+            $className = $Matches[1]
+        }
+    }
+
+    if ($classGuid) { return ($classGuid -ieq $printerClassGuid) }
+    if ($className) { return ($className -ieq 'Printer') }
+    return $true
+}
+
+function Get-InfModelNames {
+    # Returns the model names Windows would offer from this INF on this OS.
+    # Models sections are grouped by their name ("EPSON" for [EPSON.NTamd64.10.0]).
+    # Per group, the newest decorated section that applies to the OS is used
+    # (ties: higher Build, then ProductType given, then SuiteMask given); the
+    # undecorated [<name>.<arch>] is used only when no decorated one applies.
+    # A selected section that is empty yields no names (no further fallback).
+    # Sections of other architectures (NTarm64, NTx86 on x64, ...) are not read.
+    param(
+        [string[]]$Lines,
+        [PSCustomObject]$OsInfo
+    )
+
+    $headerPattern = '^\[(.+)\.' + [regex]::Escape($OsInfo.Arch) + '(?:\.([^\]]+))?\]\s*(;.*)?$'
+
+    $sections = @{}
+    $sectionOrder = @()
+    $current = $null
+
+    foreach ($line in $Lines) {
+        $trimmed = $line.Trim()
+
+        if ($trimmed -match '^\[') {
+            $current = $null
+            if ($trimmed -match $headerPattern) {
+                $baseName = $Matches[1]
+                $suffix = $Matches[2]
+                $decoration = ConvertFrom-InfDecoration -Suffix $suffix
+                if ($null -eq $decoration) { continue }
+
+                $key = ($baseName + '|' + $suffix).ToLowerInvariant()
+                if (-not $sections.ContainsKey($key)) {
+                    $sections[$key] = [PSCustomObject]@{
+                        BaseKey     = $baseName.ToLowerInvariant()
+                        SectionName = $trimmed -replace '\s*;.*$', ''
+                        Decoration  = $decoration
+                        Names       = New-Object System.Collections.Generic.List[string]
+                    }
+                    $sectionOrder += $key
+                }
+                # A section split over several headers is merged, as setupapi does
+                $current = $sections[$key]
+            }
+            continue
+        }
+
+        if ($null -ne $current -and $trimmed -match '^"(.+?)"\s*=') {
+            $foundModel = $Matches[1]
+            if (-not $current.Names.Contains($foundModel)) {
+                $current.Names.Add($foundModel)
+            }
+        }
+    }
+
+    $modelNames = @()
+    $selectedSections = @()
+    $doneBases = @{}
+
+    foreach ($key in $sectionOrder) {
+        $baseKey = $sections[$key].BaseKey
+        if ($doneBases.ContainsKey($baseKey)) { continue }
+        $doneBases[$baseKey] = $true
+
+        $group = @($sectionOrder | ForEach-Object { $sections[$_] } | Where-Object { $_.BaseKey -eq $baseKey })
+
+        $applicable = @($group | Where-Object { Test-InfDecorationApplies -Decoration $_.Decoration -OsInfo $OsInfo })
+
+        $chosen = $null
+        if ($applicable.Count -gt 0) {
+            $chosen = $applicable | Sort-Object -Descending -Property `
+                @{ Expression = { $_.Decoration.Major } },
+                @{ Expression = { if ($null -ne $_.Decoration.Minor) { $_.Decoration.Minor } else { 0 } } },
+                @{ Expression = { if ($null -ne $_.Decoration.Build) { $_.Decoration.Build } else { 0 } } },
+                @{ Expression = { $null -ne $_.Decoration.ProductType } },
+                @{ Expression = { $null -ne $_.Decoration.SuiteMask } } |
+                Select-Object -First 1
+        }
+        else {
+            $chosen = $group | Where-Object { $_.Decoration.Undecorated } | Select-Object -First 1
+        }
+
+        if ($null -eq $chosen) { continue }
+
+        $selectedSections += $chosen.SectionName
+        foreach ($name in $chosen.Names) {
+            if ($name -notin $modelNames) { $modelNames += $name }
+        }
+    }
+
+    return [PSCustomObject]@{
+        ModelNames       = $modelNames
+        SelectedSections = $selectedSections
+    }
+}
+
 function Get-ValidInfFiles {
     param(
         [string]$FolderPath,
-        [string]$BasePath
+        [string]$BasePath,
+        [PSCustomObject]$OsInfo
     )
-    # Determine current architecture
-    $arch = if ([Environment]::Is64BitOperatingSystem) { "NTamd64" } else { "NTx86" }
+    if ($null -eq $OsInfo) { $OsInfo = Get-InfTargetOsInfo }
+    $arch = $OsInfo.Arch
 
     $allInfFiles = Get-ChildItem -Path $FolderPath -Recurse -Filter "*.inf"
     if ($allInfFiles.Count -eq 0) { return @() }
@@ -29,6 +285,9 @@ function Get-ValidInfFiles {
     foreach ($inf in $allInfFiles) {
         $content = Get-Content -Path $inf.FullName -Encoding Default -ErrorAction SilentlyContinue
         if (-not $content) { continue }
+
+        # Skip INFs of another setup class (not a printer driver package)
+        if (-not (Test-InfIsPrinterClass -Lines $content)) { continue }
 
         # Get model section names from Manufacturer section
         $inManufacturer = $false
@@ -53,34 +312,11 @@ function Get-ValidInfFiles {
 
         if ($modelSectionNames.Count -eq 0) { continue }
 
-        # Check if models are defined in the corresponding architecture model section
-        $hasModels = $false
-        $modelNames = @()
-        $inModelSection = $false
+        # Collect model names from the models section(s) Windows would select
+        $selection = Get-InfModelNames -Lines $content -OsInfo $OsInfo
+        $modelNames = @($selection.ModelNames)
 
-        foreach ($line in $content) {
-            $trimmed = $line.Trim()
-
-            if ($trimmed -match "^\[.*\.$arch\]") {
-                $inModelSection = $true
-                continue
-            }
-
-            if ($inModelSection -and $trimmed -match '^\[') {
-                $inModelSection = $false
-                continue
-            }
-
-            if ($inModelSection -and $trimmed -match '^"(.+?)"\s*=') {
-                $foundModel = $Matches[1]
-                if ($foundModel -notin $modelNames) {
-                    $modelNames += $foundModel
-                }
-                $hasModels = $true
-            }
-        }
-
-        if ($hasModels) {
+        if ($modelNames.Count -gt 0) {
             $validInfFiles += [PSCustomObject]@{
                 Path       = $inf.FullName
                 Name       = $inf.Name
@@ -302,6 +538,11 @@ if ($modelFolders.Count -eq 0) {
     return (New-ModuleResult -Status "Error" -Message "No model folders found in INF directory")
 }
 
+# OS facts for INF models-section selection (TargetOSVersion decorations)
+$infOsInfo = Get-InfTargetOsInfo
+$infOsProductType = if ($null -ne $infOsInfo.ProductType) { $infOsInfo.ProductType } else { "unknown" }
+Show-Info "INF target: $($infOsInfo.Arch) $($infOsInfo.Major).$($infOsInfo.Minor).$($infOsInfo.Build) (ProductType: $infOsProductType)"
+
 # ========================================
 # Mode Detection
 # ========================================
@@ -366,7 +607,7 @@ if ($isAutoMode) {
     $driverMap = @{}
 
     foreach ($folder in $modelFolders) {
-        $validInfs = Get-ValidInfFiles -FolderPath $folder.FullName -BasePath $folder.FullName
+        $validInfs = Get-ValidInfFiles -FolderPath $folder.FullName -BasePath $folder.FullName -OsInfo $infOsInfo
         foreach ($inf in $validInfs) {
             foreach ($model in $inf.ModelNames) {
                 if (-not $driverMap.ContainsKey($model)) {
@@ -541,7 +782,7 @@ else {
     # Step 2: Search INF Files & Check Architecture
     Show-Info "Searching for INF files..."
 
-    $validInfFiles = Get-ValidInfFiles -FolderPath $selectedFolder.FullName -BasePath $selectedFolder.FullName
+    $validInfFiles = Get-ValidInfFiles -FolderPath $selectedFolder.FullName -BasePath $selectedFolder.FullName -OsInfo $infOsInfo
 
     if ($validInfFiles.Count -eq 0) {
         $arch = if ([Environment]::Is64BitOperatingSystem) { "NTamd64" } else { "NTx86" }

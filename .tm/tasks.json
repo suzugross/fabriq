@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "fabriq",
-  "updatedAt": "2026-12-08T13:49:22+09:00",
+  "updatedAt": "2026-12-18T18:30:00+09:00",
   "tasks": [
     {
       "id": "t-0001",
@@ -1001,6 +1001,15 @@
       "status": "完了",
       "createdAt": "2026-12-08T12:40:42+09:00",
       "updatedAt": "2026-12-08T13:49:22+09:00"
+    },
+    {
+      "id": "t-0113",
+      "title": "printer_driver_config: 版付きの機種の節（[EPSON.NTamd64.10.0] 等）の INF を読めない問題（PX-S505）",
+      "content": "エプソン PX-S505（PXS505_STD_JP_38005_W64 / DriverVer 3.80.05.00）の E1WF1CAJ.INF は [Manufacturer] が EPSON,NTarm64,NTamd64.5.2,NTamd64.10.0 で、機種の行が [EPSON.NTamd64.10.0] にだけある。Get-ValidInfFiles が ^\\[.*\\.NTamd64\\] でしか節を探さないため「No INF files found for current architecture」で止まる。Windows と同じ選び方（OS 以下で最新の版の節、なければ版のない節）に直す。FabriqStudio の Helpers/InfParser.cs（ModelSectionRegex）も同じ決め方にそろえる（別リポジトリ）。",
+      "claudeNote": "2026-12-18 精査: アップロードされた 3.80.05 の 4 INF を正本に確認（Drive 上の E1WF1CAJ.INF は全コピーが旧版 3.80.00 で版なしの節）。仕様への追加点: (1) E2WF1CAJ.INF に同名機種が [EPSON.NTamd64.5.2] のみ → 版選択は必須（全版を読むと二重候補）。(2) E_WGENEP.INF（Class=USB、CopyINF 同梱）が版付きの節を読むことで新たに対象化 → ClassGUID 確認を追加（ユーザー承認）。(3) 節の選択は名前ごと / .Services 等は除外 / 10.0...19041 の空欄・Build は 5 番目 / 空の節は版なしへ戻らない / 見出し末尾コメント可 / 同 Major.Minor は Build→ProductType→SuiteMask の順で優先。\n2026-12-18 実装: printer_driver_install.ps1 に Get-InfTargetOsInfo（Win32_OperatingSystem を 1 回、失敗時 OSVersion）/ ConvertFrom-InfDecoration / Test-InfDecorationApplies / Test-InfIsPrinterClass / Get-InfModelNames を追加し、Get-ValidInfFiles に -OsInfo を追加。[Manufacturer] の判定、pnputil / Add-PrinterDriver は不変。VERSION 1.3.0→1.4.0、REQUIRES_KERNEL 据え置き。CHANGELOG [Unreleased]/Fixed、Guide.txt に読み取り規則を追記。テスト tests/modules/printer_driver_config/InfModelSection.tests.ps1（37 件）。\n検証: Linux 上の pwsh 7.7 + Pester 5.7.1 で 37/37 PASS（5.1 は未実行）。実物 4 INF に Get-ValidInfFiles を当て、10.0 クライアント/サーバ → E1WF のみ、6.3/6.1 → E2WF のみ、E_WGENEP は常に除外を確認。check_ps1_encoding（pwsh）exit 0。\n残: Windows 実機で powershell.exe -File ./dev/run_tests.ps1、PX-S505 の実機導入（EPSON PX-S505 Series の登録と Verified）。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-12-18T18:30:00+09:00",
+      "updatedAt": "2026-12-18T18:30:00+09:00"
     }
   ]
 }

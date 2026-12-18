@@ -103,6 +103,35 @@
   VM 用シナリオ `nopassword` を追加。
 
 ### Fixed
+- modules/standard/printer_driver_config (v1.3.0 → v1.4.0 / MINOR): **機種の節に OS の版が付いた INF
+  （`[EPSON.NTamd64.10.0]` 等）からドライバー名を読めず「No INF files found for current architecture」で止まる問題**。
+  エプソン PX-S505（PXS505_STD_JP_38005_W64、DriverVer 3.80.05.00）の E1WF1CAJ.INF は `[Manufacturer]` が
+  `EPSON,NTarm64,NTamd64.5.2,NTamd64.10.0` で、機種の行は `[EPSON.NTamd64.10.0]` にだけあり、`Get-ValidInfFiles`
+  の `^\[.*\.NTamd64\]` に一致しなかった。`printer_driver_install.ps1` の機種の節の読み取りを、Windows（setupapi）と
+  同じ選び方に変更した（新規ローカル関数 `Get-InfTargetOsInfo` / `ConvertFrom-InfDecoration` /
+  `Test-InfDecorationApplies` / `Get-InfModelNames`）。
+  - 見出し `[<名前>.<アーキ>]` と `[<名前>.<アーキ>.<Major>.<Minor>.<ProductType>.<SuiteMask>.<Build>]` の両方を読む
+    （空欄の欄 `10.0...19041`・16 進 SuiteMask・見出し末尾のコメント可、大文字小文字は区別しない）。アーキは従来どおり
+    64 ビット OS で `NTamd64`、32 ビット OS で `NTx86` のみ（`NTarm64` 等は読まない）。
+  - 節は**名前ごと**に、OS 以下でいちばん新しい Major.Minor（Build があれば OS 以下、ProductType は OS と一致、
+    SuiteMask は OS に含まれること）を 1 つ選ぶ（同じ Major.Minor では Build の大きいもの → ProductType 付き →
+    SuiteMask 付きを優先）。合う節がなければ版のない節を使う。選んだ節が空なら 0 件（版のない節へは戻らない）。
+    `.Services` 等、版として読めない装飾の節は対象外。
+  - OS の版・ProductType・SuiteMask は `Win32_OperatingSystem` を 1 実行につき 1 回読む（失敗時は
+    `[Environment]::OSVersion` で代用し、ProductType / SuiteMask 付きの節は「合わない」側に倒す）。
+    開始時に `INF target: NTamd64 10.0.<Build> (ProductType: N)` を表示する。
+  - **INF の種別（ClassGUID）の確認を追加**（`Test-InfIsPrinterClass`）。`[Version]` がプリンタ以外の種別
+    （ClassGUID ≠ `{4D36E979-E325-11CE-BFC1-08002BE10318}`、GUID の記載がなければ `Class` ≠ Printer）を宣言する
+    INF は対象外。同じ PX-S505 パッケージに `CopyINF` で同梱される E_WGENEP.INF（Class=USB）は、版付きの節を読む
+    ようになったことで Windows 7 相当では「EPSON Printer Utility xxxx」がドライバー候補に出るため。種別を宣言しない
+    INF は従来どおり対象とする。
+  - 同じパッケージの E2WF1CAJ.INF（同名の機種が `[EPSON.NTamd64.5.2]` にだけある）は、Windows 10/11 では空の 10.0 節が
+    選ばれて対象外となり、E1WF1CAJ.INF と二重に候補へ出ない。ARM64 用 E1BF1CAJ.INF は従来どおり対象外。
+  - 互換性: 版のない `[〜.NTamd64]` だけの INF（富士フイルム FFLKPJL.inf、キヤノン LIPS 等）は従来と同じ経路で読まれ、
+    結果は不変。版のない節と版の付いた節の両方を持つ INF は、名前の一覧が Windows の選ぶ版付きの節のものに変わる。
+    `pnputil /add-driver` と `Add-PrinterDriver` は不変。`REQUIRES_KERNEL` 3.7.0 据え置き（新規の公開 API 依存なし）。
+  - テスト: `tests/modules/printer_driver_config/InfModelSection.tests.ps1` を新設（37 件。PX-S505 パッケージ 4 INF の
+    節構成を再現した合成 INF、UTF-16LE の INF ファイル読み取りを含む）。
 - kernel/common.ps1 / kernel/main.ps1 / apps/fabriq_operator: **同じセッションで 2 つのプロファイルを
   扱うと、前のプロファイルの実行結果が、別のプロファイルの同じ Order の行に表示される問題**（TM t-0111）。
   プロファイル A の Order 10（ホスト名変更）が Success のあとプロファイル B の FlexProfile を開くと、
