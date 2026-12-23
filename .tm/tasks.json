@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "fabriq",
-  "updatedAt": "2026-12-18T23:02:40+09:00",
+  "updatedAt": "2026-12-23T09:30:13+09:00",
   "tasks": [
     {
       "id": "t-0001",
@@ -1019,6 +1019,15 @@
       "status": "未着手",
       "createdAt": "2026-10-23T17:03:47+09:00",
       "updatedAt": "2026-12-18T23:02:40+09:00"
+    },
+    {
+      "id": "t-0115",
+      "title": "fabriq_operator: 従来の Linear 実行ボタン [Execute Profile] を画面から廃止",
+      "content": "従来の profile 実行（メイン画面 Profiles タブの青ボタン = Linear 実行）を画面上では廃止したい。\n除去するのはボタンの導線だけとする。",
+      "claudeNote": "■ 2026-12-23 実装（ブランチ claude/fervent-galileo-i4u0qp / e42a5a5）\n- apps/fabriq_operator/lib/dashboard_form.ps1: [Execute Profile] ボタンとクリック処理を除去。同ボタン専用だった AutoPilot チェックボックスも撤去（Flex は参照しない）。[View Details] / [Execute (Flex)] を右詰め。\n- README.md / CHANGELOG.md（[Unreleased] Removed）を更新。\n- kernel は不変: main.ps1 の ExecuteProfile アクション、Invoke-BatchExecution、Linear の resume 経路は残置。画面から ExecuteProfile を発行する箇所は無くなった。KERNEL_VERSION / モジュール VERSION の変更なし。\n- apps/ 配下のみの変更のため、設計ゲート（CLAUDE.md §4 / §C の対象は kernel/ と modules/）は適用外と判断し、事前の設計提示は行っていない。\n\n■ 運用上の差分\n- Linear が末尾で自動実行していた完了処理（HTML チェックリスト生成 + log_uploader）は、Flex では [Complete] の押下が必要。\n- AutoPilot をオフにした、1 件ずつ確認しながらの通し実行に相当するものは Flex の一括実行には無い（常に AutoPilot）。\n\n■ 検証\n- 済み（Linux の PowerShell 7.4.6 で代替）: 構文解析エラー 0 件、check_ps1_encoding.ps1 / check_version.ps1 は終了コード 0。\n- 未実施: run_tests.ps1（Windows PowerShell 5.1 が必要）、実機での画面表示と動作。\n\n■ 完了の条件（実機確認）\n1. Profiles タブに青ボタンと AutoPilot チェックボックスが無く、残り 2 ボタンの右端が一覧表と揃う。\n2. [View Details] / [Execute (Flex)] が従来どおり動く。\n3. __RESTART__ を含むプロファイルを Flex で [Select All] → [Run Selected (N)] し、再起動後の自動継続と [Complete] の完了処理を確認。\n4. powershell.exe -File ./dev/run_tests.ps1 の終了コードが 0。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-12-23T09:30:13+09:00",
+      "updatedAt": "2026-12-23T09:30:13+09:00"
     }
   ]
 }
