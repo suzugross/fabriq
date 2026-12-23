@@ -189,6 +189,12 @@
   プレビュー一覧と実行ループが別々に解決して食い違う余地を無くした。
 
 ### Removed
+- apps/fabriq_operator: **メイン画面 Profiles タブの `[Execute Profile]` ボタン（従来の Linear 実行）を廃止**。
+  プロファイル実行の画面導線は `[Execute (Flex)]` に一本化した。同ボタン専用だった `AutoPilot` チェックボックスも
+  撤去し（Flex は参照しない）、空いた位置へ `[View Details]` / `[Execute (Flex)]` を右詰めした。除去したのは導線のみで、
+  `kernel/main.ps1` の `ExecuteProfile` アクション、`Invoke-BatchExecution`、Linear の resume 経路は不変
+  （更新前に Linear で開始し再起動待ちの端末も従来どおり再開する）。運用上の差分: Linear が末尾で自動実行していた
+  完了処理（HTML チェックリスト生成 + log_uploader）は、Flex では `[Complete]` の押下が必要。
 - modules/standard/generic_batch_runner: `batch_list.csv` の `Encoding` 列。必須列として要求しながら
   コード中で一度も参照していない死に列で、PDF 側で CSV を書き起こす際に「機能しない列を書かないと
   読込エラーになる」罠になっていた。列が残っている既存 CSV はそのまま動く(余剰列は無視される)。

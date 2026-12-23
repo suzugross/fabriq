@@ -149,7 +149,6 @@ Fabriq フォルダを対象 PC へ直接配置します（USB メモリ等か�
 
 | ボタン | 動作 |
 |---|---|
-| **Execute Profile** | プロファイル CSV を選択して Linear モードで一括実行 |
 | **Execute (Flex)** | 選択中プロファイルを **FlexProfile** ダッシュボードで開く（状態追跡型・部分実行・後述） |
 | **View Details** | 選択中プロファイルの構成モジュールを事前確認 |
 | **Execute** | 個別モジュールをチェック選択して連続実行 |
@@ -188,7 +187,7 @@ Order,ScriptPath,Enabled,Description,Segment,ErrorMode,Group
 | `Description` | プロファイル UI 表示用コメント |
 | `Segment` | 同モジュールを設定値別に呼び分ける際のセグメント名（省略可。`_list.csv` 側の `Segment` 列と厳密マッチ） |
 | `ErrorMode` | AutoPilot 実行時のエラー処理ポリシー（省略=ダイアログ確認 / `skip`=自動スキップ / `retry`=最大 5 回自動リトライ） |
-| `Group` | 任意。FlexProfile ダッシュボードの **Groups バー**で `[Run: <Group>]` ボタンとして集約される名前。Linear `[Execute Profile]` は本列を参照しない（kernel 3.2.0 以降） |
+| `Group` | 任意。FlexProfile ダッシュボードの **Groups バー**で `[Run: <Group>]` ボタンとして集約される名前（kernel 3.2.0 以降） |
 
 **特殊マーカー:**
 
@@ -205,7 +204,7 @@ Order,ScriptPath,Enabled,Description,Segment,ErrorMode,Group
 
 ### FlexProfile（状態追跡型実行）
 
-**FlexProfile** は kernel 3.1.0 で導入された、プロファイルを **state-aware に部分実行**できる WinForms ダッシュボードです。Linear `Execute Profile` の「先頭から末尾まで一気通貫」モデルに対し、Flex は「現セッションで何が成功／失敗／未実行か」を実行履歴から復元してグリッド表示し、operator が任意の組み合わせで段階的に進める運用を可能にします。
+**FlexProfile** は kernel 3.1.0 で導入された、プロファイルを **state-aware に部分実行**できる WinForms ダッシュボードです。従来の Linear 実行（`Execute Profile`）の「先頭から末尾まで一気通貫」モデルに対し、Flex は「現セッションで何が成功／失敗／未実行か」を実行履歴から復元してグリッド表示し、operator が任意の組み合わせで段階的に進める運用を可能にします。
 
 ダッシュボードの **Profiles** タブで対象プロファイルを選択し、`[Execute (Flex)]` ボタンで起動します。
 
@@ -224,7 +223,7 @@ Order,ScriptPath,Enabled,Description,Segment,ErrorMode,Group
 
 実行モデルは「**実行 = 常に AutoPilot 挙動 / 完了 = 常に手動**」（kernel 3.1.5 以降）に統一されています。AutoPilot トグルは無く、operator は「どのモジュールを動かすか」だけを意思決定します。完了処理（HTML 生成・log_uploader 発火）は `[Complete]` 押下まで保留されるため、operator が成果物を確認してから明示的に finalize する運用に最適化されています。
 
-Linear 経路（`Execute Profile`）も並走運用しており、従来の「先頭から最後まで自動」フローはそのまま使えます。FlexProfile が安定したのち Linear は撤去予定です。
+従来の Linear 実行（`Execute Profile` ボタン）は画面から廃止しました。プロファイルの実行は FlexProfile から行います。全モジュールを通しで実行する場合は `[Select All]` → `[Run Selected (N)]` → `[Complete]` の順に操作します（Linear と異なり、完了処理は自動では行われません）。カーネル側の Linear 実行ロジックは残しています。
 
 ## モジュール一覧
 
