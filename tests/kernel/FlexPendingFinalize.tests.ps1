@@ -170,7 +170,14 @@ Describe 'PENDING FINALIZE across a restart' {
             Mock Hide-ConsoleWindow    { }
             Mock Show-ConsoleWindow    { }
             Mock Hide-ExecutionToolbar { }
-            Mock Test-Path { $true } -ParameterFilter { $Path -eq 'p.csv' }
+
+            # A real file, because the loop returns at once when the profile
+            # does not exist. Test-Path itself is not mocked: with only a
+            # filtered mock, Pester 5 passes other calls on to the real
+            # command but Pester 6 throws.
+            $script:tmpProfile = Join-Path $env:TEMP `
+                ("fabriq-pending-{0}.csv" -f ([guid]::NewGuid().ToString('N')))
+            Set-Content -LiteralPath $script:tmpProfile -Value 'Order,ScriptPath,Enabled' -Encoding ASCII
 
             # The operator's clicks, one per dashboard. A shared object, so
             # the mock body does not depend on a scope prefix.
@@ -180,6 +187,12 @@ Describe 'PENDING FINALIZE across a restart' {
                 if ($Clicks.Queue.Count -eq 0) { throw 'dashboard opened more often than expected' }
                 @{ Action = $Clicks.Queue.Dequeue(); SelectedOrders = @(10); TargetOrder = 10
                    TargetGroup = 'G'; ResetTargetOrder = 10; AutoPilotWaitSec = 0 }
+            }
+        }
+
+        AfterEach {
+            if ($script:tmpProfile -and (Test-Path $script:tmpProfile)) {
+                Remove-Item $script:tmpProfile -Force -ErrorAction SilentlyContinue
             }
         }
 
@@ -194,7 +207,7 @@ Describe 'PENDING FINALIZE across a restart' {
         ) {
             foreach ($a in @($Actions) + 'RestartNow') { $Clicks.Queue.Enqueue($a) }
 
-            Invoke-FlexProfileLoop -ProfilePath 'p.csv' -ProfileName 'P' `
+            Invoke-FlexProfileLoop -ProfilePath $script:tmpProfile -ProfileName 'P' `
                 -AllModules @((New-ProfileRow -Order 10 -MenuName 'Some module')) `
                 -InitialPendingFinalize $Initial
 
@@ -211,7 +224,7 @@ Describe 'PENDING FINALIZE across a restart' {
             Mock Register-FabriqRunOnce { $false }
             foreach ($a in 'RunBatch', 'RestartNow', 'Close') { $Clicks.Queue.Enqueue($a) }
 
-            Invoke-FlexProfileLoop -ProfilePath 'p.csv' -ProfileName 'P' `
+            Invoke-FlexProfileLoop -ProfilePath $script:tmpProfile -ProfileName 'P' `
                 -AllModules @((New-ProfileRow -Order 10 -MenuName 'Some module'))
 
             Should -Invoke Invoke-CountdownRestart -Exactly -Times 0
@@ -222,7 +235,7 @@ Describe 'PENDING FINALIZE across a restart' {
         It 'opening and leaving without a run never shows the badge' {
             $Clicks.Queue.Enqueue('Close')
 
-            Invoke-FlexProfileLoop -ProfilePath 'p.csv' -ProfileName 'P' `
+            Invoke-FlexProfileLoop -ProfilePath $script:tmpProfile -ProfileName 'P' `
                 -AllModules @((New-ProfileRow -Order 10 -MenuName 'Some module'))
 
             $Clicks.Badges | Should -Be @($false)
