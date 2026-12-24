@@ -34,6 +34,13 @@
   - 確認の失敗を「インストールされていない」と扱わず、失敗にする。検証に失敗しても Success になっていたのも直した。
   - 残ったアプリとユーザーを画面と結果メッセージに出す（例: `Remaining: MSTeams (user1, user2)`）。
   - `storeapp_list.csv` は変更なし。テスト tests/modules/storeapp_config/AllUsersRemoval.tests.ps1 を追加。
+- apps/fabriq_operator (session_form.ps1): **Session Setup で、PC 名を全部入力してもホストを選べないことがある問題**。
+  `PC-001` と `TKY-PC-001` のように、ある PC 名が別の PC 名の末尾と同じとき、`PC-001` を全部入力しても候補が 2 台の
+  ままで開始できなかった。NewPCName が入力と完全に一致する行（大文字小文字は区別しない）がちょうど 1 件なら、
+  それを選ぶようにした。
+  - 完全一致が 2 件以上（PC 名の重複）のときと、完全一致がないとき（末尾一致、4 文字以上）の動きは変更なし。
+  - ほかにも末尾が一致する PC 名があるときは一覧に残し、状態表示にその台数を出す（似た名前の取り違えに気づくため）。
+  - テスト tests/operator/SessionHostSelect.tests.ps1 にケースを追加。
 
 ## [3.7.1] - 2026-12-24
 

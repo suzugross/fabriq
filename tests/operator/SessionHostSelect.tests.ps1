@@ -8,8 +8,8 @@
 #
 # Pins TM t-0113: a target host is selected only by explicit input - the
 # host auto-detected for this PC, or PC name input (matched against the
-# END of NewPCName) that narrows the list to exactly one row. There is no
-# default row: the old form pre-highlighted the first row, and Start
+# END of NewPCName) that narrows the list to exactly one row or equals
+# exactly one NewPCName. There is no default row: the old form pre-highlighted the first row, and Start
 # Session accepted it, so kitting could start on a host nobody chose.
 #
 # Only the rule functions are unit-tested; the WinForms mirror that keeps
@@ -156,6 +156,45 @@ Describe 'Resolve-SessionHostSelection' {
 
         It 'selects nothing (not the auto-detected host) while input does not narrow to one' {
             Resolve-SessionHostSelection -HostList $script:Hosts -SearchText '00' -AutoHost $script:Hosts[0] | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'full PC name that is also the end of a longer name' {
+        BeforeAll {
+            $script:Short = New-HostRow -AdminID '1' -NewPCName 'PC-001'
+            $script:Long  = New-HostRow -AdminID '2' -NewPCName 'TKY-PC-001'
+        }
+
+        It 'selects the exact match (<Label>)' -TestCases @(
+            @{ Label = 'short name listed first'; Reverse = $false; Text = 'PC-001' }
+            @{ Label = 'long name listed first';  Reverse = $true;  Text = 'PC-001' }
+            @{ Label = 'different case';          Reverse = $true;  Text = 'pc-001' }
+            @{ Label = 'surrounding blanks';      Reverse = $true;  Text = '  PC-001 ' }
+        ) {
+            param($Label, $Reverse, $Text)
+            $list = if ($Reverse) { @($script:Long, $script:Short) } else { @($script:Short, $script:Long) }
+            $r = Resolve-SessionHostSelection -HostList $list -SearchText $Text
+            [object]::ReferenceEquals($r, $script:Short) | Should -BeTrue
+        }
+
+        It 'selects the longer name when that one is typed in full' {
+            $r = Resolve-SessionHostSelection -HostList @($script:Short, $script:Long) -SearchText 'TKY-PC-001'
+            [object]::ReferenceEquals($r, $script:Long) | Should -BeTrue
+        }
+
+        It 'does not select while the input is only a common ending' {
+            Resolve-SessionHostSelection -HostList @($script:Short, $script:Long) -SearchText '-001' | Should -BeNullOrEmpty
+        }
+
+        It 'does not select when the exact name is duplicated (case-insensitive)' {
+            $list = @($script:Short, $script:Long, (New-HostRow -AdminID '3' -NewPCName 'pc-001'))
+            Resolve-SessionHostSelection -HostList $list -SearchText 'PC-001' | Should -BeNullOrEmpty
+        }
+
+        It 'selects an exact match shorter than 4 characters' {
+            $list = @((New-HostRow -AdminID '1' -NewPCName 'BA1'), (New-HostRow -AdminID '2' -NewPCName 'A1'))
+            $r = Resolve-SessionHostSelection -HostList $list -SearchText 'A1'
+            [object]::ReferenceEquals($r, $list[1]) | Should -BeTrue
         }
     }
 }
