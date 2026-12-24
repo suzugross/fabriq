@@ -34,6 +34,15 @@
   `FabriqAutoLogon` を消す行を追加（パスワードが残っているときは印も残す）。
 
 ### Fixed
+- modules/standard/bitlocker_config (v1.2.0 → v1.3.0 / MINOR): **自動ロック解除が使えない状態でも Success になる問題**。
+  `Enable-BitLockerAutoUnlock` の失敗が警告だけで成功に数えられ、鍵が実行したユーザー専用に保存されたとき
+  （ほかのユーザーとサインイン前には開かない）も分からなかった。
+  - 設定後に読み戻し、有効でない行を失敗に数える。有効でも、鍵が PC 全体に保存されたと確認できなければ
+    警告を出して `Verified=False` にする。**後ろに `__GATE__` があるプロファイルは、その行で止まるようになる。**
+  - 適用済みのドライブでも設定と確認を行う。再実行で自動ロック解除だけを直せる。
+  - ロック中の `AutoUnlock=TRUE` のドライブを、存在しないものとして外さず、失敗に数える。
+  - OS ドライブの `AutoUnlock=TRUE` は警告して無視する。CSV の列、暗号化、回復キーの保存、REQUIRES_KERNEL は不変。
+  - テスト tests/modules/bitlocker_config/AutoUnlock.tests.ps1 を追加（実際のドライブには触れない）。
 - modules/standard/reg_hkcu_config, reg_hklm_config (いずれも v1.2.0 → v1.2.1 / PATCH): **2147483648 以上の REG_DWORD が、
   正しく書けているのに検証で失敗する問題**（Verified=False になり `__GATE__` で止まる）。`Get-ItemProperty` は
   この範囲の値を UInt32 で返すため、比較の `[int]` へのキャストが例外になり、不一致と判定していた。

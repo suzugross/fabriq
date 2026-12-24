@@ -90,7 +90,8 @@ PIN Protector は OS ドライブ（VolumeType=OperatingSystem）にのみ適用
        - PIN なし: TPM-only + RecoveryPasswordProtector
   9. 回復キー（RecoveryPassword）取得
   10. エビデンスファイル出力（<PC名>_<ドライブ名>.txt、TpmPin は記録しない）
-  11. AutoUnlock=TRUE のデータドライブで Enable-BitLockerAutoUnlock
+  11. AutoUnlock=TRUE のデータドライブで自動ロック解除を設定し、読み戻して確認
+      （適用済みのドライブでも行う。回復キーの保存は必ずこれより先）
 
   [BitLocker Disable]
   1. bitlocker_list.csv 読み込み（Enabled=1 のみ、TargetDrive 列のみ使用）
@@ -143,6 +144,50 @@ PIN Protector は OS ドライブ（VolumeType=OperatingSystem）にのみ適用
 ・Await  : FullyEncrypted / FullyDecrypted 判定で Success 集計しますが、
            BatchResult の -Verified フラグは未設定です。
 
+・自動ロック解除（v1.3.0〜）: AutoUnlock=TRUE の行は、設定後の状態と鍵の
+           保存先も照合します（下記「■ 自動ロック解除」）。
+
+■ 自動ロック解除（AutoUnlock=TRUE、v1.3.0〜）
+行の結果:
+  ・有効で、鍵が PC 全体に保存された      → Success（すでに有効なら Skip）
+  ・有効だが、鍵が実行ユーザー専用        → 警告、Verified=FAIL
+  ・有効だが、鍵の保存先を確認できない    → 警告、Verified=FAIL
+  ・有効にならない                        → 失敗（Partial / Error）
+  ・ドライブがロック中                    → 失敗（Partial / Error）
+  ・OS ドライブの行                       → 警告して無視
+Verified=FAIL と失敗は、後ろの __GATE__ で止まります。
+
+確かめたこと（Windows 11 26H2 の VM 1 台）:
+  ・鍵の保存先は、PC 全体（HKLM）と実行ユーザー専用（HKCU）の 2 種類あります。
+    実行ユーザー専用の場合、ほかのユーザーのサインインとサインイン前には
+    ロックされたままで、開くには回復キーが必要です。
+  ・C: とは別のディスクのドライブ（取り外せる種別と認識）は実行ユーザー専用、
+    C: と同じディスクのドライブ（固定の種別と認識）は PC 全体でした。
+  ・PC 全体に保存されたドライブは、再起動後、だれもサインインしていない時点で
+    開いていました。
+  ・保存先は、HKCU にはキープロテクターの ID、HKLM には PersistentVolumeID の
+    名前で記録されます。HKLM 側は SYSTEM だけが読めるため、このモジュールは
+    「開こうとして拒否されるか」でキーがあることを確かめます（値は読みません）。
+  ・AutoUnlockEnabled と manage-bde の表示は、読むユーザーによって変わります。
+    設定したユーザーの画面のセッションで確認してください（WinRM では無効と
+    表示されることがあります）。
+  ・C: が復号の途中だと 0x80310020 で失敗します。
+推定（未確認）:
+  ・PC 全体に保存されたドライブは、どのユーザーのサインインでも開く見込みです
+    （別のユーザーでのサインインは試していません）。
+  ・0x80310020 で失敗した行は、C: の暗号化を始めてからこのモジュールを再実行
+    すると設定できる見込みです（Microsoft の文書では、C: が暗号化の途中でも可）。
+  ・Windows が「取り外せるドライブ」と扱うと、実行ユーザー専用になります。
+    USB ドライブに AutoUnlock=TRUE を指定すると、毎回 Verified=FAIL になる
+    見込みです。
+  ・再実行しても保存先は変わらない見込みです。その PC でゲートを通すには
+    AutoUnlock=FALSE にします。
+  ・実機の 2 台目の内蔵ディスクでどちらに保存されるかは未確認です。
+
+__GATE__ は __RESTART__ の前に置いてください。失敗したまま再起動すると、
+ドライブがロックされます。その場合は、エビデンスの回復キーでロックを解除して
+から再実行します。
+
 ■ 冪等性
 ・Enable  : 「適用済み」3 形態（On / EncryptionInProgress / FullyDecrypted+
             RecoveryPassword = 延期形）のドライブは Skip（PIN 追加が必要な
@@ -165,9 +210,4 @@ PIN Protector は OS ドライブ（VolumeType=OperatingSystem）にのみ適用
 ・PIN 使用時に FVE レジストリポリシーを書き換えるため、
   グループポリシーで FVE を管理している環境では運用方針と衝突しないか
   事前確認してください。
-・AutoUnlock はシステムドライブが FullyEncrypted になってから有効化される
-  仕様のため、Enable 直後の AutoUnlock 設定は失敗することがあります
-  （Warning のみで処理は継続）。**再実行しても Skip パスは AutoUnlock を
-  再適用しません** — 失敗した場合は暗号化完了（bitlocker_await）後に
-  手動で `Enable-BitLockerAutoUnlock -MountPoint <drive>` を実行して
-  ください。
+・自動ロック解除（AutoUnlock）の詳細は「■ 自動ロック解除」を参照してください。

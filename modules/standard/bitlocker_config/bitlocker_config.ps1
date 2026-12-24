@@ -107,6 +107,120 @@ function Set-FveRegistryPolicy {
     return ($failCount -eq 0)
 }
 
+# ========================================
+# Helper: Check a Registry Key by Opening It
+# ========================================
+# Returns 'Opened', 'Denied', 'Missing' or 'Error'. Test-Path cannot be used:
+# it returns True for every name below a key that only SYSTEM can read.
+function Get-RegistryKeyPresence {
+    param(
+        [ValidateSet('LocalMachine', 'CurrentUser')][string]$Hive,
+        [string]$SubKey
+    )
+
+    $key = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::$Hive.OpenSubKey($SubKey)
+        if ($null -eq $key) { return 'Missing' }
+        return 'Opened'
+    }
+    catch {
+        # PowerShell wraps the .NET exception, so look at the innermost one.
+        if ($_.Exception.GetBaseException() -is [System.Security.SecurityException]) { return 'Denied' }
+        return 'Error'
+    }
+    finally {
+        if ($null -ne $key) { $key.Dispose() }
+    }
+}
+
+# ========================================
+# Helper: Find Where the Auto Unlock Key Is Stored
+# ========================================
+# Returns 'Machine', 'User' or 'Unknown'. Call it only when AutoUnlockEnabled
+# is True. Windows stores the key in one of two places:
+#   HKCU ...\FveAutoUnlock\<key protector ID>    - only this user can use it
+#   HKLM ...\FVEAutoUnlock\<PersistentVolumeID>  - the whole PC; SYSTEM only,
+#                                                  so an existing key is denied
+# The HKLM name does not identify the current protector and may be left over.
+# It counts only after HKCU was read and does not hold the current protector.
+function Get-AutoUnlockKeyScope {
+    param([object]$Volume)
+
+    # An empty name would open the parent key and look like a match.
+    $idPattern = '^\{[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}$'
+
+    $protectors = @($Volume.KeyProtector | Where-Object { $_.KeyProtectorType -eq "ExternalKey" -and $_.AutoUnlockProtector -eq $true })
+    if ($protectors.Count -ne 1 -or "$($protectors[0].KeyProtectorId)" -notmatch $idPattern) { return 'Unknown' }
+
+    $userKey = Get-RegistryKeyPresence -Hive CurrentUser -SubKey "Software\Microsoft\Windows\CurrentVersion\FveAutoUnlock\$($protectors[0].KeyProtectorId)"
+    if ($userKey -eq 'Opened') { return 'User' }
+    if ($userKey -ne 'Missing') { return 'Unknown' }
+
+    try {
+        $cimVolume = @(Get-CimInstance -Namespace "root\cimv2\Security\MicrosoftVolumeEncryption" -ClassName "Win32_EncryptableVolume" -Filter "DriveLetter = '$($Volume.MountPoint)'" -ErrorAction Stop)
+    }
+    catch {
+        return 'Unknown'
+    }
+    if ($cimVolume.Count -ne 1 -or "$($cimVolume[0].PersistentVolumeID)" -notmatch $idPattern) { return 'Unknown' }
+
+    # Control: a name that cannot exist must be missing. If it is denied too,
+    # a denial does not prove that a key exists.
+    $machineRoot = "SYSTEM\CurrentControlSet\Control\FVEAutoUnlock"
+    $control = Get-RegistryKeyPresence -Hive LocalMachine -SubKey "$machineRoot\$([guid]::NewGuid().ToString('B'))"
+    if ($control -ne 'Missing') { return 'Unknown' }
+
+    $machineKey = Get-RegistryKeyPresence -Hive LocalMachine -SubKey "$machineRoot\$($cimVolume[0].PersistentVolumeID)"
+    if ($machineKey -in @('Opened', 'Denied')) { return 'Machine' }
+    return 'Unknown'
+}
+
+# ========================================
+# Helper: Enable Auto Unlock on a Data Drive and Read It Back
+# ========================================
+# Returns State (NotApplicable / Machine / User / Unknown / Failed) and
+# Changed ($true when this run turned it on). AutoUnlockEnabled depends on
+# the user who reads it, because the key can be stored for one user only.
+function Set-DriveAutoUnlock {
+    param([string]$MountPoint)
+
+    $volume = Get-BitLockerVolume -MountPoint $MountPoint -ErrorAction SilentlyContinue
+    if ($volume -and $volume.VolumeType -eq "OperatingSystem") {
+        Show-Warning "$MountPoint is the OS drive. Auto Unlock only applies to data drives. Ignoring AutoUnlock."
+        return [PSCustomObject]@{ State = 'NotApplicable'; Changed = $false }
+    }
+
+    $changed = $false
+    if (-not ($volume -and $volume.AutoUnlockEnabled -eq $true)) {
+        Show-Info "Enabling Auto Unlock on $MountPoint..."
+        $reason = "not enabled after the command"
+        try {
+            $null = Enable-BitLockerAutoUnlock -MountPoint $MountPoint -ErrorAction Stop
+        }
+        catch {
+            $reason = "$_"
+        }
+
+        # The read-back decides, not the absence of an exception.
+        $volume = Get-BitLockerVolume -MountPoint $MountPoint -ErrorAction SilentlyContinue
+        if (-not ($volume -and $volume.AutoUnlockEnabled -eq $true)) {
+            Show-Error "Auto Unlock was not set on ${MountPoint}: $reason"
+            Show-Error "$MountPoint will need the recovery key after a restart. Run this module again after $env:SystemDrive encryption has started."
+            return [PSCustomObject]@{ State = 'Failed'; Changed = $false }
+        }
+        $changed = $true
+    }
+
+    $scope = Get-AutoUnlockKeyScope -Volume $volume
+    switch ($scope) {
+        'Machine' { Show-Success "Auto Unlock is enabled on $MountPoint for this PC" }
+        'User'    { Show-Warning "Auto Unlock on $MountPoint is saved only for the user running Fabriq ($([Security.Principal.WindowsIdentity]::GetCurrent().Name)). $MountPoint stays locked for other users and before sign-in; they need the recovery key. Running this again does not change it." }
+        default   { Show-Warning "Auto Unlock is enabled on $MountPoint, but where its key is saved could not be confirmed. Other users may need the recovery key." }
+    }
+    return [PSCustomObject]@{ State = $scope; Changed = $changed }
+}
+
 Show-Info "Executing BitLocker configuration..."
 Write-Host ""
 
@@ -215,12 +329,26 @@ Write-Host "----------------------------------------" -ForegroundColor White
 Write-Host ""
 
 $validDrives = @()
+$lockedDrives = @()
+$autoUnlockIssues = @()
 
 foreach ($drive in $driveList) {
     $driveLetter = $drive.TargetDrive
 
     # Check drive exists
     if (-not (Test-Path "${driveLetter}\")) {
+        # A locked drive looks absent here. With AutoUnlock=TRUE that means Auto
+        # Unlock is not working, so it must not drop out of the result.
+        if ($drive.AutoUnlock -eq "TRUE") {
+            $lockCheck = Get-BitLockerVolume -MountPoint $driveLetter -ErrorAction SilentlyContinue
+            if ($lockCheck -and $lockCheck.LockStatus -eq "Locked") {
+                Show-Error "$driveLetter is locked, so Auto Unlock cannot be set. Unlock it with the recovery key saved in evidence, then run this module again."
+                $lockedDrives += $driveLetter
+                $autoUnlockIssues += "$driveLetter locked"
+                Write-Host ""
+                continue
+            }
+        }
         Show-Warning "Drive $driveLetter does not exist (will be skipped)"
         Write-Host ""
         continue
@@ -254,6 +382,9 @@ foreach ($drive in $driveList) {
     $validDrives += $drive
 }
 
+if ($validDrives.Count -eq 0 -and $lockedDrives.Count -gt 0) {
+    return (New-BatchResult -Fail $lockedDrives.Count -Verified $false -MessageSuffix "(Auto Unlock: $($autoUnlockIssues -join ', '))" -Title "BitLocker Configuration Results")
+}
 if ($validDrives.Count -eq 0) {
     Show-Info "No valid drives to configure"
     return (New-ModuleResult -Status "Skipped" -Message "No valid drives found")
@@ -319,7 +450,7 @@ if (-not (Test-Path $evidenceDir)) {
 # ========================================
 $successCount = 0
 $skipCount = 0
-$failCount = 0
+$failCount = $lockedDrives.Count
 $verifyFail = 0
 
 foreach ($drive in $validDrives) {
@@ -457,6 +588,23 @@ foreach ($drive in $validDrives) {
             Show-Info "Recovery key saved: $evidencePath"
         }
 
+        # --- Auto Unlock (also on applied drives, so a re-run can repair it) ---
+        # The recovery key is saved above, before this can fail.
+        $unlockChanged = $false
+        if ($drive.AutoUnlock -eq "TRUE") {
+            $unlock = Set-DriveAutoUnlock -MountPoint $driveLetter
+            $unlockChanged = $unlock.Changed
+            if ($unlock.State -eq 'Failed') {
+                $autoUnlockIssues += "$driveLetter not set"
+                $failCount++
+                $verifyFail++
+                Write-Host ""
+                continue
+            }
+            if ($unlock.State -eq 'User') { $autoUnlockIssues += "$driveLetter one user only"; $verifyFail++ }
+            elseif ($unlock.State -eq 'Unknown') { $autoUnlockIssues += "$driveLetter key location not confirmed"; $verifyFail++ }
+        }
+
         if ($rowMutated) {
             # Read back the protector shape this row was supposed to reach:
             # TpmPin present AND no bare Tpm protector (PIN not bypassable).
@@ -469,6 +617,9 @@ foreach ($drive in $validDrives) {
                 Show-Warning "Verification: $driveLetter protector shape unexpected (TpmPin=$tpmPinOk, bareTpmAbsent=$bareTpmGone)"
                 $verifyFail++
             }
+            $successCount++
+        }
+        elseif ($unlockChanged) {
             $successCount++
         }
         else {
@@ -589,16 +740,12 @@ foreach ($drive in $validDrives) {
     }
 
     # --- Auto Unlock ---
+    $unlockFailed = $false
     if ($drive.AutoUnlock -eq "TRUE") {
-        Show-Info "Enabling Auto Unlock on $driveLetter..."
-        try {
-            Enable-BitLockerAutoUnlock -MountPoint $driveLetter -ErrorAction Stop
-            Show-Success "Auto Unlock enabled on $driveLetter"
-        }
-        catch {
-            Show-Warning "Failed to enable Auto Unlock on ${driveLetter}: $_"
-            Show-Info "Auto Unlock may require the system drive to be fully encrypted first"
-        }
+        $unlock = Set-DriveAutoUnlock -MountPoint $driveLetter
+        if ($unlock.State -eq 'Failed') { $autoUnlockIssues += "$driveLetter not set"; $unlockFailed = $true }
+        elseif ($unlock.State -eq 'User') { $autoUnlockIssues += "$driveLetter one user only"; $verifyFail++ }
+        elseif ($unlock.State -eq 'Unknown') { $autoUnlockIssues += "$driveLetter key location not confirmed"; $verifyFail++ }
     }
 
     # --- Post-apply verification: confirm the encryption was accepted ---
@@ -642,7 +789,7 @@ foreach ($drive in $validDrives) {
         }
     }
 
-    $successCount++
+    if ($unlockFailed) { $failCount++ } else { $successCount++ }
     Write-Host ""
 }
 
@@ -655,4 +802,5 @@ foreach ($drive in $validDrives) {
 $verified = if (($successCount + $skipCount + $failCount) -gt 0) {
     (($verifyFail -eq 0) -and ($failCount -eq 0))
 } else { $null }
-return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount -Verified $verified -Title "BitLocker Configuration Results")
+$suffix = if ($autoUnlockIssues.Count -gt 0) { "(Auto Unlock: $($autoUnlockIssues -join ', '))" } else { "" }
+return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount -Verified $verified -MessageSuffix $suffix -Title "BitLocker Configuration Results")
