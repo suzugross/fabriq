@@ -9,14 +9,18 @@
 #
 # Typical clean rebuild:  revert to clean-base -> run this -> take a fresh snapshot (with memory).
 #
-# Usage: powershell.exe -File dev\test_rig\provision_test_vm.ps1 -Password <pw>
+# Usage: powershell.exe -File dev\test_rig\provision_test_vm.ps1 [-Password <pw>]
+#   Without -Password it comes from FABRIQ_TESTVM_PW (process or user variable).
 # ========================================
 param(
     [string]$ComputerName = '10.1.10.8',
     [string]$User = 'FabriqTest',
-    [string]$Password = 'P@ssw0rd1251'
+    [string]$Password
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Password) { $Password = $env:FABRIQ_TESTVM_PW }
+if (-not $Password) { $Password = [Environment]::GetEnvironmentVariable('FABRIQ_TESTVM_PW', 'User') }
+if (-not $Password) { Write-Host '[ERROR] Pass -Password or set FABRIQ_TESTVM_PW' -ForegroundColor Red; exit 1 }
 $cred = New-Object pscredential($User, (ConvertTo-SecureString $Password -AsPlainText -Force))
 $runnerSrc = Join-Path $PSScriptRoot '_rig_interactive_runner.ps1'
 $s = New-PSSession -ComputerName $ComputerName -Credential $cred
