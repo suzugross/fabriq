@@ -180,6 +180,21 @@ Auto mode で hostlist 枠を超えるドライバーを追加したい場合に
 3. pnputil でドライバーストアに登録
 4. Add-PrinterDriver でプリンタードライバーを登録
 
+■ INF からドライバー名を読む規則（Auto / Interactive 共通）
+- 対象はプリンタの INF のみ。[Version] の ClassGUID が
+  {4D36E979-E325-11CE-BFC1-08002BE10318}（GUID の記載がなければ Class = Printer）
+  以外を宣言する INF は読まない（例: エプソンの E_WGENEP.INF は Class = USB）。
+- [Manufacturer] に OS のアーキ（64 ビット OS: NTamd64 / 32 ビット OS: NTx86）が
+  含まれる INF のみ。NTarm64 等の節は読まない（ARM64 用 INF は対象外）。
+- 機種の節は Windows と同じ選び方で 1 つに決める。
+  [<名前>.NTamd64.<Major>.<Minor>.<ProductType>.<SuiteMask>.<Build>] のうち、
+  OS 以下でいちばん新しい版の節を使う。合う版の節がなければ版のない
+  [<名前>.NTamd64] を使う。選んだ節が空なら、その INF からは 0 件。
+  例: エプソン PX-S505（3.80.05）は Windows 10/11 で E1WF1CAJ.INF の
+  [EPSON.NTamd64.10.0] が使われ、E2WF1CAJ.INF（5.2 の節のみ）は対象外になる。
+- 開始時に表示される「INF target: NTamd64 10.0.<Build> (ProductType: N)」が
+  判定に使った OS の値（ProductType 1 = クライアント / 3 = サーバ）。
+
 ■ 動作の流れ（Register Printers）
 1. hostlist.csv の環境変数および printer_list.csv から
    TargetHost マッチするプリンター情報を union

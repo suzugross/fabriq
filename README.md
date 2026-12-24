@@ -223,7 +223,7 @@ Order,ScriptPath,Enabled,Description,Segment,ErrorMode,Group
 
 実行モデルは「**実行 = 常に AutoPilot 挙動 / 完了 = 常に手動**」（kernel 3.1.5 以降）に統一されています。AutoPilot トグルは無く、operator は「どのモジュールを動かすか」だけを意思決定します。完了処理（HTML 生成・log_uploader 発火）は `[Complete]` 押下まで保留されるため、operator が成果物を確認してから明示的に finalize する運用に最適化されています。
 
-旧 Linear 経路（`Execute Profile` ボタン・「先頭から最後まで自動」フロー）は廃止し、GUI の導線を撤去しました。プロファイル実行は FlexProfile に一本化されています。更新前に `__RESTART__` を跨いで中断していた Linear 実行は、再起動後に従来どおり再開されます。
+従来の Linear 実行（`Execute Profile` ボタン・「先頭から最後まで自動」フロー）は廃止し、GUI の導線を撤去しました。プロファイル実行は FlexProfile に一本化されています。全モジュールを通しで実行する場合は `[Select All]` → `[Run Selected (N)]` → `[Complete]` の順に操作します（Linear と異なり、完了処理は自動では行われません）。更新前に `__RESTART__` を跨いで中断していた Linear 実行は、再起動後に従来どおり再開されます。
 
 ## モジュール一覧
 
