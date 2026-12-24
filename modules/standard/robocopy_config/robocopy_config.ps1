@@ -26,6 +26,16 @@ Write-Host ""
 # Helper Functions
 # ========================================
 
+# After "net use /delete" the server can keep the session of the previous user
+# for a while (about 14 s was seen). Another user name for the same server is
+# refused until then, with ERROR_NETNAME_DELETED (64) or
+# ERROR_SESSION_CREDENTIAL_CONFLICT (1219). Only these two are tried again: a
+# wrong password must fail at once, or the account could be locked out.
+$SIGN_IN_RETRY_ERRORS  = @(64, 1219)
+$SIGN_IN_RETRY_DELAY   = 2
+$SIGN_IN_RETRY_SECONDS = 30
+$SIGN_IN_MAX_TRIES     = 15
+
 # Returns "\\server\share" of a UNC path, otherwise $null.
 function Get-UncShareRoot {
     param([string]$Path)
@@ -67,12 +77,17 @@ namespace FabriqRobocopy
         private const int ResourceTypeDisk = 1;
         private const int ConnectTemporary = 4;
 
+        // The SMB client, a fixed name in every Windows language. Without it,
+        // Windows also tries WebDAV after a refusal, which takes 20 s or more.
+        private const string SmbProvider = "Microsoft Windows Network";
+
         // Connects without a drive letter. Returns 0 or the Win32 error code.
         public static int Connect(string share, string user, string password)
         {
             NETRESOURCE resource = new NETRESOURCE();
             resource.Type = ResourceTypeDisk;
             resource.RemoteName = share;
+            resource.Provider = SmbProvider;
             return WNetAddConnection2(ref resource, password, user, ConnectTemporary);
         }
     }
@@ -226,10 +241,21 @@ foreach ($item in $enabledItems) {
             Show-Info "Authenticating: $share (User: $($item.AuthUser))"
 
             try {
-                # Called directly: an argument of a PowerShell function could
-                # be written to the PowerShell event log
                 Initialize-NetworkApi
-                $connectError = [FabriqRobocopy.Network]::Connect($share, $item.AuthUser, $item.AuthPass)
+                $timer = [System.Diagnostics.Stopwatch]::StartNew()
+                $try = 1
+                while ($true) {
+                    # Called directly: an argument of a PowerShell function
+                    # could be written to the PowerShell event log
+                    $connectError = [FabriqRobocopy.Network]::Connect($share, $item.AuthUser, $item.AuthPass)
+                    if ($SIGN_IN_RETRY_ERRORS -notcontains $connectError) { break }
+                    if ($try -ge $SIGN_IN_MAX_TRIES -or $timer.Elapsed.TotalSeconds -ge $SIGN_IN_RETRY_SECONDS) { break }
+                    if ($try -eq 1) {
+                        Show-Info "The previous connection is still closing (error $connectError). Trying again for up to $SIGN_IN_RETRY_SECONDS seconds..."
+                    }
+                    Start-Sleep -Seconds $SIGN_IN_RETRY_DELAY
+                    $try++
+                }
                 if ($connectError -ne 0) {
                     Show-Error "Connection failed (error ${connectError}): $share"
                     Write-Host "  $((New-Object System.ComponentModel.Win32Exception $connectError).Message)" -ForegroundColor DarkGray

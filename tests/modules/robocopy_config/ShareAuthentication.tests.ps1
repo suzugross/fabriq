@@ -82,6 +82,8 @@ Describe 'robocopy_config: a refused sign-in (real Windows API)' {
     It 'is a failure with the Win32 error, without waiting for input' {
         $script:Refused.Output | Should -Match 'Connection failed \(error [1-9]\d*\): \\\\localhost\\fabriq_no_such_share'
         $script:Refused.Output | Should -Match 'RESULT Success=0 Skip=0 Fail=1'
+        # 1204 = Windows does not know the network provider that the module names
+        $script:Refused.Output | Should -Not -Match 'error 1204'
     }
 
     It 'copies nothing and shows no password' {
@@ -197,5 +199,64 @@ function Test-Path {
         ($run.Events -join "`n") | Should -Not -Match 'connect'
         $run.Output | Should -Match '\[READY\] job 1'
         $run.Output | Should -Match 'RESULT Success=1 Skip=0 Fail=0'
+    }
+}
+
+Describe 'robocopy_config: the previous connection is still closing' {
+
+    BeforeAll {
+        # The API answers with the codes in the user name, one per call; the
+        # last one repeats. Start-Sleep only writes down that it was called.
+        $script:RetryLog = Join-Path $script:Work 'retry.log'
+        $retryPrelude = Join-Path $script:Work 'retry.ps1'
+        Set-Content -LiteralPath $retryPrelude -Encoding Ascii -Value @"
+Add-Type -TypeDefinition 'namespace FabriqRobocopy { public static class Network {
+    static int calls;
+    public static int Connect(string share, string user, string password) {
+        string[] codes = user.Split((char)45);
+        int code = int.Parse(codes[System.Math.Min(calls, codes.Length - 1)]);
+        calls++;
+        System.IO.File.AppendAllText(@"$script:RetryLog", "connect " + code + "\n");
+        return code; } } }'
+function Start-Sleep { param(`$Seconds) [System.IO.File]::AppendAllText('$script:RetryLog', "sleep `$Seconds``n") }
+"@
+        function Invoke-RetryJob {
+            param([string]$Codes)
+            if ([System.IO.File]::Exists($script:RetryLog)) { [System.IO.File]::Delete($script:RetryLog) }
+            $run = Invoke-RobocopyModule -Name 'retry' -Prelude $retryPrelude -Rows @(New-Job -Id '1' -User $Codes -Password 'Any"1')
+            $run | Add-Member -NotePropertyName Calls -NotePropertyValue @(Get-Calls $script:RetryLog)
+            return $run
+        }
+    }
+
+    It 'tries again after 1219 and 64, and copies' {
+        $run = Invoke-RetryJob -Codes '1219-64-0'
+        $run.Calls | Should -Be @('connect 1219', 'sleep 2', 'connect 64', 'sleep 2', 'connect 0')
+        $run.Output | Should -Match 'RESULT Success=1 Skip=0 Fail=0'
+        $run.Output | Should -Not -Match 'Connection failed'
+        [regex]::Matches($run.Output, 'Trying again').Count | Should -Be 1
+        $run.Copies.Count | Should -Be 1
+    }
+
+    It 'never repeats another error: <Code>' -ForEach @(@{ Code = 1326 }, @{ Code = 86 }, @{ Code = 53 }) {
+        $run = Invoke-RetryJob -Codes "$Code"
+        $run.Calls | Should -Be @("connect $Code")
+        $run.Output | Should -Match "Connection failed \(error $Code\)"
+    }
+
+    It 'stops at once when a later try shows a wrong password' {
+        $run = Invoke-RetryJob -Codes '1219-1326'
+        $run.Calls | Should -Be @('connect 1219', 'sleep 2', 'connect 1326')
+        $run.Output | Should -Match 'Connection failed \(error 1326\)'
+        $run.Copies.Count | Should -Be 0
+    }
+
+    It 'gives up after 15 tries' {
+        $run = Invoke-RetryJob -Codes '1219'
+        @($run.Calls -like 'connect*').Count | Should -Be 15
+        $run.Output | Should -Match 'Connection failed \(error 1219\)'
+        $run.Output | Should -Match 'RESULT Success=0 Skip=0 Fail=1'
+        $run.Copies.Count | Should -Be 0
+        $run.Net.Count | Should -Be 0
     }
 }

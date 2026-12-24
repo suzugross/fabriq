@@ -58,6 +58,11 @@
     最長 7.4 秒（12 回）続いたため、打ち切りの 30 秒は短くしない。
   - 合図がなくても 5 秒動いていれば起動したとみなす（古い main.ps1 との組み合わせ、遅い PC）。
   - 共通処理は dev/launcher/ConhostStarter.cs。テスト tests/launcher/ConhostStarter.tests.ps1 を追加。
+- modules/standard/robocopy_config (v1.1.2 → v1.1.3 / PATCH): **同じサーバーに違うユーザーの行が続くと、正しいパスワードでも
+  ときどき error 64・error 1219 で失敗する問題と、接続できないときに 20 秒以上かかる問題**（TM t-0125）。切断しても
+  サーバー側に前のユーザーの接続がしばらく残るため。この 2 つのエラーのときだけ 2 秒おきにやり直す（30 秒または 15 回で
+  打ち切り）。間違ったパスワード（1326 など）はやり直さない。接続先を SMB に固定し、断られたあとに WebDAV を
+  試さないようにした。テストを ShareAuthentication.tests.ps1 に追加。
 - modules/standard/robocopy_config (v1.1.1 → v1.1.2 / PATCH): **コピー元がサインインの必要な共有にあると、サインインする前に
   「Source not found」で失敗する問題**（TM t-0124）。AuthUser / AuthPass があり、コピー元が共有のときだけ、有無の確認を
   サインインのあとに移した。サインイン後にもない場合は、切断してから失敗にする。実行前の一覧でもその共有には触らず、
