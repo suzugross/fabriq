@@ -1,4 +1,4 @@
-# ========================================
+﻿# ========================================
 # User Profile Deletion Script
 # ========================================
 # Deletes user profile folders specified in

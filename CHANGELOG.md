@@ -37,6 +37,15 @@
   過去に漏れていた修正前の実ファイル 10 本すべてで検出できることを確認済み。
 
 ### Fixed
+- modules/extended/directory_cleaner (v1.1.0 → v1.1.1), modules/extended/display_config (v1.1.0 → v1.1.1),
+  modules/extended/dpi_config (v1.1.0 → v1.1.1), modules/standard/file_delete (v1.1.1 → v1.1.2),
+  modules/standard/profile_delete (v1.2.0 → v1.2.1), modules/standard/spi_config (v1.1.1 → v1.1.2)、いずれも PATCH,
+  apps/bloatware_exporter, profiles/easy_template/easyprofile.ps1: **英語版などの Windows で構文エラーになり動かない問題**
+  （TM t-0122）。BOM のないファイルの文字列に `—`（U+2014）があり、コードページ 1252 では最後の 1 バイトが `"` と
+  読まれて文字列が途中で切れていた。日本語版（932）では動くが、該当する表示が文字化けしていた。
+  8 ファイルに UTF-8 BOM を付けた（コードは 1 文字も変更なし）。CI（英語版）の失敗もこれが原因。
+  日本語版の開発機でも検出できるよう、BOM のない全 .ps1 を 1252 と 932 の両方で構文解析するテスト
+  tests/dev/ScriptEncoding.Static.tests.ps1 を追加。
 - dev/launcher (Fabriq.exe v2.1.0 → v2.1.1, Fabriq_IOS.exe v0.1.0 → v0.1.1、両方とも再ビルド), kernel/main.ps1,
   apps/fabriq_ios (v0.7.2 → v0.7.3 / PATCH): **初めてサインインするユーザーで、再起動のあと fabriq が立ち上がらない問題**
   （TM t-0119）。初回サインインの直後は conhost.exe が powershell.exe を起動しないまま約 0.1 秒で終わることがあり、

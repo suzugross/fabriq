@@ -1,4 +1,4 @@
-# ========================================
+﻿# ========================================
 # Bloatware Exporter GUI for Fabriq
 # ========================================
 # GUI tool for scanning installed legacy desktop

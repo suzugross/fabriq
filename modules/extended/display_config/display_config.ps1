@@ -1,4 +1,4 @@
-# ========================================
+﻿# ========================================
 # Display Resolution Configuration Script
 # ========================================
 # Modifies display resolution via registry

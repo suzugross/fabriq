@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "fabriq",
-  "updatedAt": "2026-12-24T13:32:15+09:00",
+  "updatedAt": "2026-12-24T13:42:15+09:00",
   "tasks": [
     {
       "id": "t-0001",
@@ -1082,6 +1082,15 @@
       "status": "レビュー待ち",
       "createdAt": "2026-12-24T13:32:15+09:00",
       "updatedAt": "2026-12-24T13:32:15+09:00"
+    },
+    {
+      "id": "t-0122",
+      "title": "英語版 Windows で 8 本のスクリプトが構文エラーになる（CI の失敗の原因）",
+      "content": "2026-12-24 の main 統合以降、CI の Tests が 22 件失敗。directory_cleaner.ps1 が英語版 Windows（1252）で構文エラーになり、ModuleDataPaths.Static のテストが丸ごと失敗する。",
+      "claudeNote": "原因: BOM のない UTF-8 ファイルの文字列にある — (E2 80 94) の最後のバイトが 1252 で閉じ引用符になる。同じ状態は 8 本（directory_cleaner / display_config / dpi_config / file_delete / profile_delete / spi_config / bloatware_exporter / easyprofile）。\n修正: 8 本に UTF-8 BOM を付与（コードは不変）。モジュール 6 本は PATCH 昇格。\n再発防止: tests/dev/ScriptEncoding.Static.tests.ps1（全 .ps1 を 1252 と 932 で構文解析）。修正前の 8 本を検出することを確認済み。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-12-24T13:42:15+09:00",
+      "updatedAt": "2026-12-24T13:42:15+09:00"
     }
   ]
 }

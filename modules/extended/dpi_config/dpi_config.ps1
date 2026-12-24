@@ -1,4 +1,4 @@
-# ========================================
+﻿# ========================================
 # Display DPI Scaling Configuration Script
 # ========================================
 # Modifies per-monitor DPI scaling via registry

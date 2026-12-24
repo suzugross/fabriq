@@ -1,4 +1,4 @@
-# ========================================
+﻿# ========================================
 # SPI Configuration Script (SystemParametersInfo)
 # ========================================
 # Windows SystemParametersInfo API to change settings that

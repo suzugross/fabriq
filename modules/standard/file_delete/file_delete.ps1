@@ -1,4 +1,4 @@
-# ========================================
+﻿# ========================================
 # File Delete - CSV-Driven File/Folder Deletion
 # ========================================
 # Deletes files and folders listed in delete_list.csv.
