@@ -55,9 +55,12 @@ if ($regItems.Count -eq 0) {
 # ========================================
 # DWORD is unsigned 32-bit on the wire, but .NET stores it as Int32 -
 # values 0x80000000-0xFFFFFFFF must be written as the bit-equal negative
-# Int32 (a plain [int] cast of '4294967295' simply throws), and they
-# read back as negative Int32 so comparisons must normalize the same
-# way. Accepts decimal, 0x-prefixed hex, and signed literals from CSV.
+# Int32 (a plain [int] cast of '4294967295' simply throws).
+# Get-ItemProperty returns those values as a positive UInt32 (smaller ones
+# as Int32), while RegistryKey.GetValue returns the negative Int32, so
+# comparisons must pass the value read back through the same conversion.
+# QWORD behaves the same way with Int64 / UInt64.
+# Accepts decimal, 0x-prefixed hex, and signed literals from CSV.
 function ConvertTo-RegistryDWordValue {
     param([Parameter(Mandatory)][string]$Value)
     $v = $Value.Trim()
@@ -93,9 +96,11 @@ function Test-RegistryValueMatch {
 
         $currentValue = $prop.$Name
 
+        # .ToString(), not a [string] cast: the cast would turn the one-byte
+        # REG_BINARY 01 into '1' and report it as equal to the DWORD 1.
         switch ($Type) {
-            'DWord'  { return ([int]$currentValue -eq (ConvertTo-RegistryDWordValue $ExpectedValue)) }
-            'QWord'  { return ([long]$currentValue -eq (ConvertTo-RegistryQWordValue $ExpectedValue)) }
+            'DWord'  { return ((ConvertTo-RegistryDWordValue $currentValue.ToString()) -eq (ConvertTo-RegistryDWordValue $ExpectedValue)) }
+            'QWord'  { return ((ConvertTo-RegistryQWordValue $currentValue.ToString()) -eq (ConvertTo-RegistryQWordValue $ExpectedValue)) }
             'Binary' {
                 $currentHex = ($currentValue | ForEach-Object { '{0:X2}' -f $_ }) -join ''
                 $expectedHex = ($ExpectedValue -replace '[^0-9A-Fa-f]', '').ToUpper()
