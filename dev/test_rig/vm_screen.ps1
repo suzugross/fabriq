@@ -119,9 +119,12 @@ function Push($Title, $NamePattern) {
     if (-not (Find-Window $Title)) { Say "no window: $Title"; return $false }
     [void][RigScreen]::SetWindowPos($script:Handle, [IntPtr](-1), 0, 0, 0, 0, 3)
     Start-Sleep -Milliseconds 200
-    $isButton = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-    $button = [System.Windows.Automation.AutomationElement]::FromHandle($script:Handle).FindAll(
+    # A classic dialog can show its buttons as panes of the class Button
+    $element = [System.Windows.Automation.AutomationElement]
+    $isButton = New-Object System.Windows.Automation.OrCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($element::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+        (New-Object System.Windows.Automation.PropertyCondition($element::ClassNameProperty, 'Button')))
+    $button = $element::FromHandle($script:Handle).FindAll(
         [System.Windows.Automation.TreeScope]::Descendants, $isButton) |
         Where-Object { $_.Current.Name -match $NamePattern } | Select-Object -First 1
     if (-not $button) { Say "no button $NamePattern in $Title"; return $false }
