@@ -584,6 +584,7 @@ Describe 'Complete-ProfileExecution (uploader result recording per mode)' {
         Push-Location $script:tmpRoot
 
         Mock Write-KernelTelemetryEvent { }
+        Mock Clear-FabriqAutoLogon { }   # reads HKLM Winlogon; see AutoLogonCleanup.tests.ps1
         Mock Export-ExecutionHistory { $null }
         Mock Export-HtmlChecklist { 'C:\fake\checklist.html' }
         Mock Add-ExecutionResult { }

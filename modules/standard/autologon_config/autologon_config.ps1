@@ -3,8 +3,11 @@
 # ========================================
 # Sets Windows AutoLogon registry values for
 # one-time automatic logon after restart.
-# Uses AutoLogonCount=1 so Windows automatically
-# clears credentials after the single logon.
+# Uses AutoLogonCount=1, so Windows logs on once.
+# Windows drops the credentials only at the boot
+# after that logon, so the kernel removes them:
+# at the next Fabriq start and at [Complete].
+# The marker value tells it that they are ours.
 # ========================================
 
 Write-Host ""
@@ -14,6 +17,10 @@ Show-Separator
 Write-Host ""
 
 $WINLOGON_PATH = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+
+# Ownership marker read by the kernel's AutoLogon cleanup (same name as
+# $script:AutoLogonMarkerName in kernel/common.ps1). Holds no user data.
+$MARKER_NAME = "FabriqAutoLogon"
 
 # Profile token standing in for "the local user this PC gets" instead of a
 # literal user name. Brackets are invalid in local account names, so the
@@ -270,6 +277,9 @@ try {
     # autologon that fails at the next boot while reporting Skipped.
     $currentPass = Get-ItemProperty -Path $WINLOGON_PATH -Name "DefaultPassword" -ErrorAction SilentlyContinue
     $currentDomain = Get-ItemProperty -Path $WINLOGON_PATH -Name "DefaultDomainName" -ErrorAction SilentlyContinue
+    # Without the marker the kernel would never remove the password, so
+    # matching values alone do not count as configured.
+    $currentMarker = Get-ItemProperty -Path $WINLOGON_PATH -Name $MARKER_NAME -ErrorAction SilentlyContinue
     $domainMatches = if ([string]::IsNullOrWhiteSpace($targetEntry.Domain)) {
         [string]::IsNullOrEmpty($currentDomain.DefaultDomainName)
     } else {
@@ -280,6 +290,7 @@ try {
         $currentUser.DefaultUserName -eq $targetEntry.User -and
         $currentPass.DefaultPassword -ceq $targetEntry.Password -and
         $domainMatches -and
+        $currentMarker.$MARKER_NAME -eq "1" -and
         $currentCount.AutoLogonCount -ge 1) {
         Show-Skip "AutoLogon already configured for '$displayUser' (Count=$($currentCount.AutoLogonCount))"
         Write-Host ""
@@ -305,6 +316,18 @@ Show-Info "Configuring AutoLogon registry..."
 Write-Host ""
 
 $failCount = 0
+
+# Ownership marker - before the password, so that an interruption from here
+# on cannot leave a password the kernel does not recognize as ours.
+try {
+    Set-ItemProperty -Path $WINLOGON_PATH -Name $MARKER_NAME -Value "1" -Type String -Force -ErrorAction Stop
+    Show-Success "$MARKER_NAME = 1 (cleanup marker)"
+}
+catch {
+    Show-Error "Failed to set the cleanup marker, AutoLogon was not configured: $_"
+    Write-Host ""
+    return (New-ModuleResult -Status "Error" -Message "Cleanup marker could not be written (AutoLogon not configured)" -Verified $false)
+}
 
 # AutoAdminLogon
 try {
@@ -382,6 +405,7 @@ try {
                  $v.DefaultUserName -eq $targetEntry.User -and
                  $v.DefaultPassword -ceq $targetEntry.Password -and
                  $vDomainOk -and
+                 $v.$MARKER_NAME -eq "1" -and
                  $v.AutoLogonCount -ge 1)
     if ($verified) {
         Write-Host "  [VERIFIED] AutoLogon state matches the CSV entry" -ForegroundColor Green
@@ -405,6 +429,6 @@ if ($failCount -gt 0) {
 }
 
 Show-Success "One-time AutoLogon configured for '$displayUser'"
-Show-Info "AutoLogon will be cleared automatically after the next logon"
+Show-Info "The settings are removed at the next Fabriq start after that logon, or at [Complete]"
 Write-Host ""
 return (New-ModuleResult -Status "Success" -Message "AutoLogon configured for $displayUser (one-time)" -Verified $verified)

@@ -1097,6 +1097,10 @@ function Invoke-FlexProfileLoop {
             }
         }
     }
+
+    # Left without [Complete]: a used one-time autologon has no further
+    # purpose. One that is still armed stays for the restart to come.
+    Clear-FabriqAutoLogon -ConsumedOnly
 }
 
 # ========================================
@@ -1145,17 +1149,14 @@ function Set-WindowsUpdateAutoLogon {
 # Function: Clear Windows Update AutoLogon
 # ========================================
 # Removes AutoLogon registry values after WU loop completes.
-# Ensures no credentials remain in the registry.
+# Reports "cleared" only after reading the registry back.
 function Clear-WindowsUpdateAutoLogon {
-    $winlogonPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
-    try {
-        Set-ItemProperty -Path $winlogonPath -Name "AutoAdminLogon" -Value "0" -Type String -Force -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $winlogonPath -Name "DefaultPassword" -Force -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $winlogonPath -Name "AutoLogonCount" -Force -ErrorAction SilentlyContinue
-        Show-Info "AutoLogon credentials cleared"
+    $remaining = @(Remove-WinlogonAutoLogon)
+    if ($remaining.Count -gt 0) {
+        Show-Warning "Failed to clear AutoLogon (non-fatal). Still present in Winlogon: $($remaining -join ', ')"
     }
-    catch {
-        Show-Warning "Failed to clear AutoLogon (non-fatal): $_"
+    else {
+        Show-Info "AutoLogon credentials cleared"
     }
 }
 
@@ -1447,6 +1448,12 @@ if (Test-Path $wuStatePath) {
     $isWuResuming = $false
     Write-Host ""
 }
+
+# The restart that a one-time autologon was set up for is over: remove the
+# plaintext password now instead of waiting for [Complete]. Runs on every
+# start (resume accepted, declined or unreadable) and after the WU loop,
+# which owns the values while it is rebooting.
+Clear-FabriqAutoLogon -ConsumedOnly
 
 $isFlexResuming = $false
 $flexAutoContinue = $false

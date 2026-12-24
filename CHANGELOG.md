@@ -15,6 +15,24 @@
 
 ## [Unreleased]
 
+### Security
+- kernel/common.ps1 + kernel/main.ps1 + modules/standard/autologon_config (v1.2.0 → v1.3.0 / MINOR):
+  **プロファイルの完了後も、自動サインインの平文パスワードがレジストリに残る問題**。Windows が `DefaultPassword` を
+  消すのはサインインの次の起動のときで、再起動せずに終えると `AutoAdminLogon=1` とともに残っていた。
+  - fabriq が、使用済みの設定を次の起動時（再開を含む）と FlexProfile を閉じたときに、未使用も含めて Complete と
+    New Session のときに消す。消したあと読み戻し、残っていれば警告する（Complete では実行履歴に Error）。
+  - `autologon_config` がパスワードより先に印 `FabriqAutoLogon` を Winlogon キーに書き、印があるときだけ消す。
+    `reg_hklm_config` などで常設した自動サインインには触れない。印を書けなければ Error で中止する。
+  - **動作の変更**: プロファイルの最後に `__AUTO_to_<User>__` を置き、Complete 後の再起動でサインインさせる
+    使い方はできなくなる。
+  - kernel と `autologon_config` は両方を更新すること（片方だけでは消えない）。公開 API への影響は `KERNEL_API.md`
+    §4.2（次のリリースは MINOR 相当）。REQUIRES_KERNEL は不変。
+  - テスト tests/kernel/AutoLogonCleanup.tests.ps1、tests/modules/autologon_config/CleanupMarker.tests.ps1 を追加。
+- kernel/main.ps1: Windows Update の `Clear-WindowsUpdateAutoLogon` が、消せなかったときも「cleared」と表示する問題を修正。
+  上と同じ処理を使い、読み戻しで確かめる。
+- modules/extended/history_destroyer (v1.5.0 → v1.5.1 / PATCH): `destroy_list.csv` の `AutoLogon` グループに、印
+  `FabriqAutoLogon` を消す行を追加（パスワードが残っているときは印も残す）。
+
 ### Fixed
 - modules/standard/sysprep_config (v1.3.1 → v1.4.0 / MINOR): **Sysprep が検証で止まっても Success になる問題**（TM t-0126）。
   終了コードだけで判定していたため、「Windows のインストールを検証できませんでした」の窓で OK を押すと成功と記録されていた。

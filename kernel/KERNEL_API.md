@@ -168,7 +168,7 @@
 | `__RESTART__` | Windows 再起動 + RunOnce 経由で再開 |
 | `__REEXPLORER__` | Explorer 再起動 |
 | `__GATE__` | 前進バリア（**since kernel 3.6.0**）。直前ゲート〜本マーカの窓に `Error`/`Partial` または **Post-Apply Verification 失敗（`Verified=False`）** のモジュールが残る間、本マーカ以降の Order の実行を `Invoke-BatchExecution` が拒否する（動的評価）。FlexProfile では該当行をグレーアウト。窓が解消すると解除。`Verified=$null`（検証非対応）/`Pending`（未実行）はブロックしない（失敗を防ぐが省略は防がない） |
-| `__AUTO_to_<User>__` | `autologon_config` に User 指定で呼び出し。**since kernel 3.7.0**: 本行の `Segment` 列も通常行と同様に `_Segment` → `FABRIQ_SEGMENT` として伝播する（従来は黙って無視。マーカー先のモジュールが読む CSV に Segment を効かせるため）。`User` の値は kernel では解釈しない |
+| `__AUTO_to_<User>__` | `autologon_config` に User 指定で呼び出し。**since kernel 3.7.0**: 本行の `Segment` 列も通常行と同様に `_Segment` → `FABRIQ_SEGMENT` として伝播する（従来は黙って無視。マーカー先のモジュールが読む CSV に Segment を効かせるため）。`User` の値は kernel では解釈しない。**since kernel 3.8.0（予定）**: 設定は一回限りで、使用後の次の fabriq 起動時、または Complete のときに kernel が消す（未使用でも Complete で消える）。Complete 後の再起動で自動サインインさせる用途には使えない |
 
 ---
 
@@ -211,6 +211,7 @@ return (New-BatchResult -Success 3 -Skip 1 -Fail 0 -Title "Foo Results" -Verifie
 - `Get-PhysicalScreenBounds`（撮影矩形の取得。Win32 `GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN)` を毎回読むため現在の DPI モードに追随する。WinForms の `Screen` はモニタ情報をプロセス静的にキャッシュし、CenterScreen フォームの表示だけで DPI 非対応時の論理サイズが固定される — `SetProcessDPIAware` 後もその値を返し続けキャプチャが左上に切れるため、`Capture-ScreenEvidence` / `Save-Screenshot` は `Screen.Bounds` を使わない）
 - `Protect-PassphraseForResume` / `Unprotect-PassphraseFromResume`
 - `Register-FabriqSecret` / `Get-FabriqMaskedText` / `Clear-FabriqSecrets`（秘密値レジストリ。`Import-ModuleCsv` の ENC: 復号値・マスターパスフレーズ・PIN を自動登録し、`Show-*` / telemetry / 実行履歴の 3 sink で `***` マスク。モジュールからの直接呼び出しは不要 — 透過動作）
+- `Clear-FabriqAutoLogon`（一回限りの自動サインインの後片付け。`autologon_config` が Winlogon キーに書く印の値 `FabriqAutoLogon` があるときだけ消す） / `Remove-WinlogonAutoLogon`（印を見ずに消して読み戻す共通部。Windows Update のループも使う）
 - `Test-MasterPassphrase` / `Add-ExecutionResult` / `Clear-ExecutionResults` / `Show-ExecutionSummary`
 - `Get-FabriqModulesRoot` / `Get-FabriqProfileDataDir` / `Set-FabriqProfileDataContext` / `Clear-FabriqProfileDataContext` / `Test-FabriqResumeDataDir` / `Get-FabriqOverlayCandidate` / `Write-FabriqDataResolution` / `Get-FabriqDataOrigin`（プロファイル別データオーバーレイの内部機構 — コンテキスト導出・写像・採用元表示・テレメトリ分類。モジュールが依存してよい公開面は §1.2 の `Resolve-ModuleDataPath` / `Get-ModuleDataFiles` と §3.2 の `FABRIQ_PROFILE_DATA_DIR` のみ）
 - 状態ファイル: `kernel/json/resume_state.json`, `status.json`, `session.json`, `art_pulse.txt`, `async_config.json`, `skip_request.flag`
