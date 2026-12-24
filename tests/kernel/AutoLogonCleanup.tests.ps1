@@ -287,3 +287,100 @@ Describe 'Where the cleanup is called (static)' {
         (Get-Command Reset-FabriqState).ScriptBlock.ToString() | Should -Match 'Clear-FabriqAutoLogon\s*\r?\n'
     }
 }
+
+Describe 'Resume of a profile that ends with __AUTO_to_...__ -> __RESTART__' {
+
+    # Nothing is left to run after that restart. The startup part of main.ps1
+    # is taken from its AST (cleanup call, Linear resume block, FlexProfile
+    # resume block) and executed in file order, with the resume state such a
+    # profile leaves behind.
+    BeforeAll {
+        function Invoke-BatchExecution  { throw 'SAFETY STUB: Invoke-BatchExecution called without a Pester mock' }
+        function Invoke-FlexProfileLoop { throw 'SAFETY STUB: Invoke-FlexProfileLoop called without a Pester mock' }
+
+        $tokens = $null
+        $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $script:RepoRoot 'kernel\main.ps1'), [ref]$tokens, [ref]$parseErrors)
+        $script:StartupParts = @($ast.EndBlock.Statements | Where-Object {
+            $_.Extent.Text -eq 'Clear-FabriqAutoLogon -ConsumedOnly' -or
+            $_.Extent.Text.StartsWith('if ($isResuming -and -not $isFlexResuming)') -or
+            $_.Extent.Text.StartsWith('if ($isFlexResuming) {')
+        } | ForEach-Object { $_.Extent.Text })
+        $script:StartupCode = [scriptblock]::Create($script:StartupParts -join "`n")
+    }
+
+    BeforeEach {
+        Mock Get-ItemProperty {
+            if ($Fake.ReadFails) { throw 'read denied' }
+            if ($Name -and -not $Fake.Reg.ContainsKey($Name)) { return $null }
+            return [PSCustomObject]$Fake.Reg
+        }
+        Mock Set-ItemProperty {
+            if ($Fake.Locked -contains $Name) { throw 'write denied' }
+            $Fake.Writes += $Name
+            $Fake.Reg[$Name] = $Value
+        }
+        Mock Remove-ItemProperty {
+            if ($Fake.Locked -contains $Name) { throw 'delete denied' }
+            if (-not $Fake.Reg.ContainsKey($Name)) {
+                # Non-terminating in the real cmdlet: only -ErrorAction Stop throws
+                if ("$($PesterBoundParameters['ErrorAction'])" -eq 'Stop') { throw 'value not found' }
+                return
+            }
+            $Fake.Reg.Remove($Name)
+        }
+        Mock Show-Info { }
+        Mock Show-Success { }
+        Mock Show-Warning { }
+        $script:PasswordAtDashboard = $null
+        Mock Resolve-ProfileModules {
+            @{ ValidModules = @(
+                [PSCustomObject]@{ Order = 10; MenuName = 'Some module' }
+                [PSCustomObject]@{ Order = 20; MenuName = '[AUTO:user01] AutoLogon' }
+                [PSCustomObject]@{ Order = 30; MenuName = '[RESTART]' }
+            ) }
+        }
+        Mock Invoke-BatchExecution { }
+        Mock Invoke-FlexProfileLoop { $script:PasswordAtDashboard = $Fake.Reg.ContainsKey('DefaultPassword') }
+        Mock Complete-ProfileExecution { }
+        Mock Remove-ResumeState { }
+        Mock Clear-Host { }
+
+        $allModules  = @()
+        $isResuming  = $true
+        $resumeState = [PSCustomObject]@{
+            ProfilePath = 'p.csv'; ProfileName = 'P'; ResumeAfterOrder = 30
+            SelectedOrders = @(10, 20, 30); CompletedModules = @()
+        }
+    }
+
+    It 'finds the three startup parts in main.ps1 (collector sanity)' {
+        $script:StartupParts.Count | Should -Be 3
+        $script:StartupParts[0] | Should -Be 'Clear-FabriqAutoLogon -ConsumedOnly'
+    }
+
+    It '<Mode>: one sign-in after the last restart removes the password' -ForEach @(
+        @{ Mode = 'Linear';                            Flex = $false; Auto = $false; Dashboards = 0 }
+        @{ Mode = 'FlexProfile, auto-continue';        Flex = $true;  Auto = $true;  Dashboards = 1 }
+        @{ Mode = 'FlexProfile, dashboard reopened';   Flex = $true;  Auto = $false; Dashboards = 1 }
+    ) {
+        # AutoLogonCount after the sign-in: 1 -> 0
+        Initialize-FakeWinlogon -Values (New-ArmedValues -Count 0)
+        $isFlexResuming   = $Flex
+        $flexAutoContinue = $Auto
+
+        . $script:StartupCode
+
+        $Fake.Reg.ContainsKey('DefaultPassword') | Should -BeFalse
+        $Fake.Reg.ContainsKey('AutoLogonCount')  | Should -BeFalse
+        $Fake.Reg.ContainsKey('FabriqAutoLogon') | Should -BeFalse
+        $Fake.Reg['AutoAdminLogon'] | Should -Be '0'
+
+        # ... although neither a batch nor the completion pipeline ran.
+        Should -Invoke Invoke-BatchExecution -Exactly -Times 0
+        Should -Invoke Complete-ProfileExecution -Exactly -Times 0
+        Should -Invoke Invoke-FlexProfileLoop -Exactly -Times $Dashboards
+        if ($Flex) { $script:PasswordAtDashboard | Should -BeFalse }
+    }
+}
