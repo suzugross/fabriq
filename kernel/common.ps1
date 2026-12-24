@@ -31,6 +31,7 @@
 #   Async Execution (Parallel Path, opt-in via __ASYNC__ marker)
 #   Batch Execution Functions
 #   Execution History Functions
+#   One-time AutoLogon Cleanup
 #   Profile Completion Pipeline (Linear auto-finalize / [cl] regen / Flex Complete)
 #   Resume State Functions (Profile Restart)
 #   Session Management Functions
@@ -3487,9 +3488,120 @@ $rowsHtml      </tbody>
 }
 
 # ========================================
+# One-time AutoLogon Cleanup
+# ========================================
+# autologon_config writes the logon password in PLAINTEXT to a key every
+# local user can read. Windows removes it only at the boot AFTER the
+# one-time logon, so a PC that is not restarted again keeps it. The kernel
+# therefore removes it itself.
+#
+# Ownership: autologon_config writes the marker value below into the same
+# key BEFORE the password. Without the marker the values belong to someone
+# else (e.g. a permanent autologon the customer ordered via
+# reg_hklm_config) and are never touched. The marker holds no user name
+# and no password. The module repeats the literal name; the tests pin that
+# both sides agree.
+# ========================================
+$script:WinlogonPath        = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+$script:AutoLogonMarkerName = "FabriqAutoLogon"
+
+function Remove-WinlogonAutoLogon {
+    # Removes the autologon values unconditionally (the caller decides on
+    # ownership) and reads the key back. Returns the names of the values
+    # that are still in effect; nothing = clean. Never throws. The marker
+    # goes only when the key is clean, so a failed cleanup is retried at
+    # the next opportunity.
+    try {
+        Set-ItemProperty -Path $script:WinlogonPath -Name "AutoAdminLogon" -Value "0" -Type String -Force -ErrorAction Stop
+    } catch { }
+    foreach ($name in @("DefaultPassword", "AutoLogonCount")) {
+        # An absent value throws as well; the read-back below decides.
+        try { Remove-ItemProperty -Path $script:WinlogonPath -Name $name -Force -ErrorAction Stop } catch { }
+    }
+
+    $after = $null
+    try { $after = Get-ItemProperty -Path $script:WinlogonPath -ErrorAction Stop } catch { }
+    if ($null -eq $after) { return "(read-back failed)" }
+
+    $remaining = @()
+    foreach ($name in @("DefaultPassword", "AutoLogonCount")) {
+        if ($after.PSObject.Properties[$name]) { $remaining += $name }
+    }
+    if ("$($after.AutoAdminLogon)" -eq "1") { $remaining += "AutoAdminLogon" }
+
+    if ($remaining.Count -eq 0 -and $after.PSObject.Properties[$script:AutoLogonMarkerName]) {
+        try {
+            Remove-ItemProperty -Path $script:WinlogonPath -Name $script:AutoLogonMarkerName -Force -ErrorAction Stop
+        }
+        catch {
+            Show-Warning "AutoLogon: the ownership marker '$($script:AutoLogonMarkerName)' could not be removed: $($_.Exception.Message)"
+        }
+    }
+    return $remaining
+}
+
+function Clear-FabriqAutoLogon {
+    # Removes the one-time autologon that autologon_config set up.
+    #   -ConsumedOnly : only when the logon has been used (AutoLogonCount 0
+    #                   or absent). For startup and for leaving a dashboard
+    #                   without [Complete], where a logon that is still
+    #                   armed may be needed by the restart to come.
+    #   -RecordFailure: also record a failed cleanup in the execution
+    #                   history (profile completion).
+    # Never throws: a failed cleanup must not stop startup or completion.
+    param(
+        [switch]$ConsumedOnly,
+        [switch]$RecordFailure
+    )
+
+    $failure = ""
+    try {
+        $current = Get-ItemProperty -Path $script:WinlogonPath -ErrorAction Stop
+
+        if (-not $current.PSObject.Properties[$script:AutoLogonMarkerName]) {
+            if (-not $ConsumedOnly -and $current.PSObject.Properties["DefaultPassword"]) {
+                Show-Info "AutoLogon: Winlogon holds a DefaultPassword that was not set by autologon_config - left as it is"
+            }
+            return
+        }
+
+        $armed = ($current.PSObject.Properties["AutoLogonCount"] -and [int64]$current.AutoLogonCount -ge 1)
+        if ($ConsumedOnly -and $armed) { return }
+
+        $remaining = @(Remove-WinlogonAutoLogon)
+        if ($remaining.Count -gt 0) {
+            $failure = "One-time AutoLogon could not be removed. Still present in Winlogon: $($remaining -join ', ')"
+        }
+        else {
+            Show-Success "One-time AutoLogon settings removed from the registry"
+            if ($armed) {
+                Show-Warning "The AutoLogon had not been used yet. The next boot stops at the logon screen."
+            }
+        }
+    }
+    catch {
+        $failure = "One-time AutoLogon could not be checked: $($_.Exception.Message)"
+    }
+
+    if ($failure) {
+        Show-Warning $failure
+        if ($RecordFailure) {
+            try {
+                Add-ExecutionResult -Operation "AutoLogon Cleanup" -Status "Error" -Message $failure -Order 0
+                $null = Write-ExecutionHistory -ModuleName "AutoLogon Cleanup" -Category "System" -Status "Error" -Message $failure -Order 0
+            }
+            catch {
+                Show-Warning "AutoLogon cleanup failure could not be recorded: $($_.Exception.Message)"
+            }
+        }
+    }
+}
+
+# ========================================
 # Profile Completion Pipeline (Linear auto-finalize / [cl] regen / Flex Complete)
 # ========================================
 # Single source of truth for the post-profile pipeline:
+#   0. Remove the one-time AutoLogon (plaintext password) of autologon_config
 #   1. Export execution history CSV into the evidence directory
 #   2. Generate the HTML checklist
 #   3. Update $global:FabriqLastProfile{Name,Path,Modules}
@@ -3510,7 +3622,7 @@ function Complete-ProfileExecution {
     param(
         [Parameter(Mandatory)][string]$ProfileName,
         [Parameter(Mandatory)][string]$ProfilePath,
-        [Parameter(Mandatory)][array]$DefinedModules,
+        [Parameter(Mandatory)][AllowEmptyCollection()][array]$DefinedModules,
         [TimeSpan]$ElapsedTime = [TimeSpan]::Zero,
         [ValidateSet('Auto','Manual')][string]$Mode = 'Auto'
     )
@@ -3526,6 +3638,11 @@ function Complete-ProfileExecution {
     } catch { }
 
     Write-Host ""
+
+    # Step 0: First on purpose - nothing that fails below can keep the
+    # password in the registry, and a failure recorded here is part of the
+    # history exported in Step 1.
+    Clear-FabriqAutoLogon -RecordFailure
 
     # Step 1: Export execution history CSV → evidence directory
     if ($Mode -eq 'Auto') {
@@ -3816,6 +3933,9 @@ function Reset-FabriqState {
 
     Show-Info "Resetting Fabriq session state..."
     Write-Host ""
+
+    # The previous session's one-time autologon (plaintext password)
+    Clear-FabriqAutoLogon
 
     # ----------------------------------------
     # 1. Transcript: stop current → start new

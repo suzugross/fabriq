@@ -1,7 +1,29 @@
 ■ 概要
 Windowsの自動ログオンを設定します。
-AutoLogonCount=1 により、次回の1回のみ自動ログオンし、
-ログオン後に資格情報は自動的にクリアされます。
+AutoLogonCount=1 により、次回の1回のみ自動ログオンします。
+設定した資格情報は fabriq が消します（下記「後片付け」参照）。
+
+■ 後片付け（自動ログオン設定の消去）
+DefaultPassword は平文で、一般ユーザーにも読めます。Windows が自分で消すのは
+ログオンの次の起動のときなので、fabriq が次のときに消します（kernel 3.8.0 以降）。
+  - 自動ログオンのあと、最初に fabriq が起動したとき（AutoLogonCount が 0 か無い場合）
+  - FlexProfile の画面を Complete せずに閉じたとき（同上）
+  - Complete のとき、New Session のとき（まだ使っていない設定も消します）
+消すのは DefaultPassword と AutoLogonCount で、AutoAdminLogon は 0 にします。
+消したあと読み戻し、残っていれば警告を出します（Complete では実行履歴に Error）。
+
+[消す対象の見分け方]
+本モジュールは Winlogon キーに印の値 FabriqAutoLogon = "1" を書きます。
+印があるときだけ消すので、reg_hklm_config などで常設した自動ログオンは残ります。
+印にユーザー名やパスワードは入りません。
+
+[注意]
+・プロファイルの最後に本モジュールを置き、Complete 後の再起動で自動ログオンさせる
+  使い方はできません（Complete で消えます）
+・顧客向けに常設する自動ログオンの設定は、本モジュールを使った __RESTART__ より
+  後ろに置いてください。前に置くと、一回限りの設定と区別できず消えます
+・再起動も Complete もせずに終えた場合と、Sysprep でそのまま終わる場合は残ります。
+  history_destroyer の AutoLogon グループで消してください
 
 ■ 設定ファイル
 [autologon_list.csv]
@@ -104,13 +126,14 @@ $env:FABRIQ_AUTOLOGON_USER = <User> を設定してから本モジュールを�
   - 複数件 → No 番号を Read-Host で入力
 
 ■ 冪等性（レジストリ既存値チェック）
-適用前に HKLM\...\Winlogon の以下 5 値を読み返し、すべて一致する場合は
+適用前に HKLM\...\Winlogon の以下 6 値を読み返し、すべて一致する場合は
 Skipped を返して再書き込みを行いません。
   - AutoAdminLogon       = "1"
   - DefaultUserName      = 対象の User と一致
   - DefaultPassword      = 対象の Password と一致（大文字小文字を区別）
   - DefaultDomainName    = 対象の Domain と一致（Domain 未指定なら空であること）
   - AutoLogonCount       >= 1（DWORD）
+  - FabriqAutoLogon      = "1"（fabriq が後で消すための印）
 
 これにより、同じ設定での再実行時は冪等に Skipped となります。
 Password / Domain も比較対象です。ここを比較しないと、CSV を直した後の再実行や
@@ -128,6 +151,7 @@ New-ModuleResult に -Verified（$true/$false）を渡します（実行履歴�
 - DefaultPassword = CSV の Password（大文字小文字を区別して照合）
 - DefaultDomainName = CSV の Domain（未指定時は空であること）
 - AutoLogonCount >= 1（適用直後の一時値。次回ログオンで自動デクリメント）
+- FabriqAutoLogon = "1"
 
 読み返しに失敗した場合は -Verified=$false を記録します。
 
@@ -145,4 +169,4 @@ New-ModuleResult に -Verified（$true/$false）を渡します（実行履歴�
 5. 実行確認（Y/N）
 6. レジストリ（Winlogon）に自動ログオン情報を設定
    (AutoAdminLogon / DefaultUserName / DefaultPassword / DefaultDomainName /
-    AutoLogonCount = 1)
+    AutoLogonCount = 1。先に印 FabriqAutoLogon を書き、書けなければ Error で中止)

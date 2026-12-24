@@ -198,7 +198,7 @@ Order,ScriptPath,Enabled,Description,Segment,ErrorMode,Group
 | `__RESTART__` | Windows を再起動し、RunOnce 経由で次モジュールから自動再開 |
 | `__REEXPLORER__` | Explorer を再起動（レジストリ変更の即時反映等） |
 | `__GATE__` | 前進バリア（kernel 3.6.0〜）。直前ゲート〜本マーカの窓に `Error`/`Partial` または Post-Apply Verification 失敗（`Verified=False`）のモジュールが残る間、本マーカ以降の `Order` 実行を拒否（動的評価）。FlexProfile では該当行をグレーアウト。窓が解消すると解除 |
-| `__AUTO_to_<User>__` | `autologon_config` の `autologon_list.csv` から `User` 列一致のエントリを呼び出す（例: `__AUTO_to_admin01__`）。`__AUTO_to_[HOSTUSER]__` は特例で、`local_user_host_list.csv` の `NewPCName` = 選択ホストの行から対象ローカルユーザーを決定する（候補が複数なら任意列 `AutoLogon=1` で 1 人に絞る。`Segment` も profile 行から伝播される） |
+| `__AUTO_to_<User>__` | `autologon_config` の `autologon_list.csv` から `User` 列一致のエントリを呼び出す（例: `__AUTO_to_admin01__`）。`__AUTO_to_[HOSTUSER]__` は特例で、`local_user_host_list.csv` の `NewPCName` = 選択ホストの行から対象ローカルユーザーを決定する（候補が複数なら任意列 `AutoLogon=1` で 1 人に絞る。`Segment` も profile 行から伝播される）。設定は一回限りで、使用後の次の起動時か Complete のときに fabriq が消す |
 
 > kernel 3.0.0 で旧マーカー `__SHUTDOWN__` / `__PAUSE__` / `__STOPLOG__` / `__STARTLOG__` を破壊的に削除しました。これらを含む旧プロファイルは graceful degradation（"module not found" 警告として降格、他モジュールの実行は継続）で動作します。
 
