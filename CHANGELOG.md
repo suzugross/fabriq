@@ -34,6 +34,15 @@
   - 確認の失敗を「インストールされていない」と扱わず、失敗にする。検証に失敗しても Success になっていたのも直した。
   - 残ったアプリとユーザーを画面と結果メッセージに出す（例: `Remaining: MSTeams (user1, user2)`）。
   - `storeapp_list.csv` は変更なし。テスト tests/modules/storeapp_config/AllUsersRemoval.tests.ps1 を追加。
+- modules/standard/windows_feature_config (v0.2.0 → v0.3.0 / MINOR): **Windows にない機能を無効化しようとすると
+  失敗になり、無人の実行が止まる問題**（例: Windows 11 26H2 の MicrosoftWindowsPowerShellV2Root）。
+  無効化の対象がないときは Skip に数え、検証にも数えない。全行がそうなら Skipped（`-Verified $null`）になる。
+  有効化の対象がないときは、これまでどおり失敗。
+  - 「ない」と扱うのは、名前での照会が空で、機能の一覧にもその名前がないときだけ。`Get-WindowsOptionalFeature` は
+    名前での照会の失敗も空で返しうるため、一覧で裏付けを取る。状態が分からないときは、無効化でも理由を出して失敗にする。
+  - 打ち間違いに気付けるよう、画面と結果メッセージに機能名を出す（例: `(not found, skipped: SMB1Protcol)`）。
+  - CSV の列と REQUIRES_KERNEL は不変。テスト tests/modules/windows_feature_config/MissingFeature.tests.ps1 を追加
+    （DISM は呼ばない）。
 
 ## [3.7.1] - 2026-12-24
 
