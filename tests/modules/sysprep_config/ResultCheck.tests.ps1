@@ -1,5 +1,5 @@
 # ========================================
-# Pester v5 tests: sysprep_config judges the result by ImageState
+# Pester v5 tests: sysprep_config judges the result by ImageState and the tag
 # ========================================
 # Target   : modules/standard/sysprep_config/sysprep_config.ps1
 # Run      : powershell.exe -File ./dev/run_tests.ps1
@@ -24,6 +24,7 @@ BeforeAll {
 param([string]$ModuleScript, [string]$SysprepDir, [string]$InitialState, [string]$ScenarioFile, [string]$ResultFile)
 $global:ImageState = $InitialState
 $global:LateState  = $null
+$global:LateTag    = $false
 $global:Sleeps     = 0
 $global:Starts     = @()
 $global:LogPath    = Join-Path $SysprepDir 'Panther\setuperr.log'
@@ -54,7 +55,9 @@ function Start-Sleep {
     param($Seconds)
     $global:Sleeps++
     if ($global:LateState -and $global:Sleeps -eq 3) { $global:ImageState = $global:LateState }
+    if ($global:LateTag -and $global:Sleeps -eq 3) { Write-Tag }
 }
+function Write-Tag { Set-Content -LiteralPath $global:TagPath -Value 'new' }
 function Add-Log { param([string[]]$Line) Add-Content -LiteralPath $global:LogPath -Value $Line -Encoding UTF8 }
 function Start-Process {
     param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru, $ErrorAction)
@@ -138,7 +141,7 @@ Describe 'sysprep_config: confirmed runs' {
         @{ Mode = 'AUDIT'; State = 'IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT' }
     ) {
         param($Mode, $State)
-        $r = Invoke-SysprepConfig -Mode $Mode -Scenario "Add-Log '$script:BcdLine'; `$global:ImageState = '$State'; 0"
+        $r = Invoke-SysprepConfig -Mode $Mode -Scenario "Add-Log '$script:BcdLine'; `$global:ImageState = '$State'; Write-Tag; 0"
         $r.Status | Should -Be 'Success'
         $r.Verified | Should -BeTrue
         $r.Message | Should -Be "Sysprep completed ($($Mode.ToLowerInvariant())/shutdown)"
@@ -149,14 +152,21 @@ Describe 'sysprep_config: confirmed runs' {
     }
 
     It 'waits for a state that arrives late' {
-        $r = Invoke-SysprepConfig -Scenario "`$global:LateState = '$script:Oobe'; 0"
+        $r = Invoke-SysprepConfig -Scenario "`$global:LateState = '$script:Oobe'; Write-Tag; 0"
         $r.Status | Should -Be 'Success'
         $r.Verified | Should -BeTrue
         $r.Sleeps | Should -Be 3
     }
 
-    It 'accepts a state that was already set when the tag is new' {
-        $r = Invoke-SysprepConfig -InitialState $script:Oobe -OldTag -Scenario 'Set-Content -LiteralPath $global:TagPath -Value new; 0'
+    It 'waits for a tag that arrives late' {
+        $r = Invoke-SysprepConfig -Scenario "`$global:ImageState = '$script:Oobe'; `$global:LateTag = `$true; 0"
+        $r.Status | Should -Be 'Success'
+        $r.Verified | Should -BeTrue
+        $r.Sleeps | Should -Be 3
+    }
+
+    It 'replaces the tag and state of an earlier run' {
+        $r = Invoke-SysprepConfig -InitialState $script:Oobe -OldTag -Scenario 'Write-Tag; 0'
         $r.Status | Should -Be 'Success'
         $r.Verified | Should -BeTrue
     }
@@ -201,19 +211,30 @@ Describe 'sysprep_config: runs that did not complete' {
         $r.Message | Should -Match 'blocking apps: New\.App_1\.0_x64__abc$'
     }
 
-    It 'rejects a state that was already set when the tag is <Case>' -TestCases @(
-        @{ Case = 'old';     OldTag = $true }
-        @{ Case = 'missing'; OldTag = $false }
+    It 'rejects the expected state (before the run: <InitialState>) when the tag is <Case>' -TestCases @(
+        @{ Case = 'missing'; OldTag = $false; InitialState = 'IMAGE_STATE_COMPLETE' }
+        @{ Case = 'old';     OldTag = $true;  InitialState = 'IMAGE_STATE_COMPLETE' }
+        @{ Case = 'missing'; OldTag = $false; InitialState = 'IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE' }
+        @{ Case = 'old';     OldTag = $true;  InitialState = 'IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE' }
     ) {
-        param($Case, $OldTag)
-        $r = Invoke-SysprepConfig -InitialState $script:Oobe -OldTag:$OldTag -Scenario '0'
+        param($Case, $OldTag, $InitialState)
+        $r = Invoke-SysprepConfig -InitialState $InitialState -OldTag:$OldTag -Scenario "`$global:ImageState = '$script:Oobe'; 0"
         $r.Status | Should -Be 'Error'
         $r.Verified | Should -BeFalse
-        $r.Message | Should -Match 'already set before this run'
+        $r.Verified | Should -Not -BeNullOrEmpty
+        $r.Message | Should -Match 'ImageState: IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE \(no new Sysprep_succeeded\.tag\)'
+        $r.Sleeps | Should -Be 10
+    }
+
+    It 'returns Error when the tag is new but the state is not the expected one' {
+        $r = Invoke-SysprepConfig -Scenario 'Write-Tag; 0'
+        $r.Status | Should -Be 'Error'
+        $r.Verified | Should -BeFalse
+        $r.Message | Should -Not -Match 'Sysprep_succeeded'
     }
 
     It 'returns Error for a non-zero exit code, whatever the state is' {
-        $r = Invoke-SysprepConfig -Scenario "`$global:ImageState = '$script:Oobe'; 31"
+        $r = Invoke-SysprepConfig -Scenario "`$global:ImageState = '$script:Oobe'; Write-Tag; 31"
         $r.Status | Should -Be 'Error'
         $r.Verified | Should -BeFalse
         $r.Message | Should -Match 'exit code: 31'
@@ -221,13 +242,13 @@ Describe 'sysprep_config: runs that did not complete' {
     }
 
     It 'returns Error when ImageState is that of the other mode' {
-        $r = Invoke-SysprepConfig -Scenario "`$global:ImageState = '$script:Audit'; 0"
+        $r = Invoke-SysprepConfig -Scenario "`$global:ImageState = '$script:Audit'; Write-Tag; 0"
         $r.Status | Should -Be 'Error'
         $r.Message | Should -Match $script:Audit
     }
 
     It 'returns Error when ImageState cannot be read' {
-        $r = Invoke-SysprepConfig -Scenario '$global:ImageState = $null; 0'
+        $r = Invoke-SysprepConfig -Scenario '$global:ImageState = $null; Write-Tag; 0'
         $r.Status | Should -Be 'Error'
         $r.Message | Should -Match 'ImageState: unreadable'
     }
