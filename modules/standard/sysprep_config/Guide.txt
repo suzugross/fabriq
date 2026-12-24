@@ -257,20 +257,24 @@ Shutdown を `quit` に設定することで、Sysprep 完了後に Profile が
 ■ Post-Apply Verification
 Sysprep の終了後に、実際に完了したかを確認します。検証で止まったとき
 （「Windows のインストールを検証できませんでした」の窓で OK を押したとき）は
-終了コードだけでは失敗と分からないため、Windows が記録する状態で判定します。
+終了コードが 0 になるため、Windows と Sysprep が残す記録もあわせて判定します。
 
   Success（Verified=true）になる条件（すべて満たすこと）:
     ・終了コードが 0
     ・レジストリ HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State
-      の ImageState が次の値になっている（最大 10 秒待つ）
+      の ImageState が次の値になっている
         oobe  : IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE
         audit : IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT
-    ・実行前から ImageState がこの値だった場合は、Sysprep フォルダの
-      Sysprep_succeeded.tag が今回の実行で書かれていること
+    ・Sysprep フォルダの Sysprep_succeeded.tag が今回の実行で書かれている
+      （ImageState とあわせて最大 10 秒待つ）
+
+  ImageState だけで判定しないのは、Sysprep の開始直後にも、数秒間この値に
+  なるためです（Windows 11 26H2 で確認）。
 
   それ以外は Error（Verified=false）です。結果のメッセージに、終了コード、
   ImageState、今回の実行で setuperr.log に記録された原因のアプリ名が入ります。
-  アプリ名が見つからない場合は、ログの場所が入ります。
+  アプリ名が見つからない場合は、ログの場所が入ります。ImageState は正しいのに
+  今回の tag がない場合は「no new Sysprep_succeeded.tag」と入ります。
 
   setuperr.log にエラーの行があるかどうかでは判定しません。成功したときにも
   「BCD:」のエラーが記録されるためです。

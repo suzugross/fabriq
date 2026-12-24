@@ -8,8 +8,8 @@
 # - Requires administrator privileges
 # - Sysprep execution is irreversible (shutdown/reboot)
 # - Two-phase confirmation for safety
-# - Sysprep can stop at its validation step and still exit with 0, so
-#   success is judged by the ImageState value, not by the exit code alone
+# - Sysprep exits with 0 even when it stops at its validation step, so
+#   success also needs the ImageState value and a new Sysprep_succeeded.tag
 # ========================================
 
 Write-Host ""
@@ -99,7 +99,8 @@ $oobeSettingNames = @(
 $imageStateKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State"
 $imageStateWaitSeconds = 10
 
-# Mode -> ImageState that Windows records when sysprep has completed
+# Mode -> ImageState once sysprep has completed. Sysprep also sets this value
+# for a few seconds at its start, so it proves nothing without the new tag.
 $expectedImageStates = @{
     "oobe"  = "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE"
     "audit" = "IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT"
@@ -627,11 +628,10 @@ if ($null -ne $cancelResult) {
 
 Write-Host ""
 
-# --- Record the state before the run (compared with the state after it) ---
+# --- Record the log size and the start time (to tell this run from earlier ones) ---
 $sysprepDir     = Split-Path -Parent $sysprepConfig.SysprepExe
 $setupErrLog    = Join-Path $sysprepDir "Panther\setuperr.log"
 $succeededTag   = Join-Path $sysprepDir "Sysprep_succeeded.tag"
-$stateBefore    = Get-SysprepImageState
 $logOffset      = [long]0
 $logBefore      = Get-Item -LiteralPath $setupErrLog -ErrorAction SilentlyContinue
 if ($null -ne $logBefore) { $logOffset = [long]$logBefore.Length }
@@ -660,10 +660,10 @@ $confirmed  = $false
 $stateAfter = Get-SysprepImageState
 
 if ($exitCode -eq 0) {
-    # If ImageState already had the expected value, it says nothing about this
-    # run. Sysprep_succeeded.tag must then have been written by this run.
-    $needTag = ($stateBefore -eq $expectedImageState)
-
+    # ImageState alone is not enough: during a run it goes from the expected
+    # value to IMAGE_STATE_UNDEPLOYABLE and back (seen on Windows 11 26H2), so
+    # a run that stopped early could leave it there. Sysprep writes the tag
+    # when it has succeeded; an old tag belongs to an earlier run.
     for ($waited = 0; $waited -le $imageStateWaitSeconds; $waited++) {
         if ($waited -gt 0) {
             Start-Sleep -Seconds 1
@@ -671,10 +671,9 @@ if ($exitCode -eq 0) {
         }
         if ($stateAfter -ne $expectedImageState) { continue }
 
-        if ($needTag) {
-            $tag = Get-Item -LiteralPath $succeededTag -ErrorAction SilentlyContinue
-            if ($null -eq $tag -or $tag.LastWriteTimeUtc -lt $startTimeUtc) { continue }
-        }
+        $tag = Get-Item -LiteralPath $succeededTag -ErrorAction SilentlyContinue
+        if ($null -eq $tag -or $tag.LastWriteTimeUtc -lt $startTimeUtc) { continue }
+
         $confirmed = $true
         break
     }
@@ -684,7 +683,7 @@ if (-not $confirmed) {
     $stateText = if ($stateAfter) { $stateAfter } else { "unreadable" }
     $reason = "exit code: $exitCode, ImageState: $stateText"
     if ($exitCode -eq 0 -and $stateAfter -eq $expectedImageState) {
-        $reason += " (already set before this run, no new Sysprep_succeeded.tag)"
+        $reason += " (no new Sysprep_succeeded.tag)"
     }
     Show-Error "Sysprep did not complete ($reason)"
 
