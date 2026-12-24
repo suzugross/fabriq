@@ -13,7 +13,7 @@
             oracle = @{ type = 'self-verified' }   # C6 can synthesize a Get-AppxPackage absence oracle for the removed set
             idempotent = @{ secondRun = 'Skipped' }
             cleanup = 'snapshot'   # removes provisioned Store apps -> not in-guest undoable; MANUAL REVERT after
-            notes = 'Removes ~27 Store apps (current-user + provisioned). Destructive; revert clean-base-v2 after.'
+            notes = 'Removes ~27 Store apps (all users + provisioned). Destructive; revert clean-base-v2 after.'
         }
     )
 }
