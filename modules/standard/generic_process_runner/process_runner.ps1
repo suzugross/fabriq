@@ -197,6 +197,20 @@ foreach ($proc in $processList) {
         $spParams.NoNewWindow = $true
     }
 
+    # An exe that carries the Mark of the Web makes Start-Process stop at the
+    # "Open File - Security Warning" dialog before it returns, so TimeoutSec
+    # cannot rescue it. NoNewWindow=1 does not go through that dialog.
+    # The catch covers media without stream support, which hold no mark.
+    $stillMarked = $false
+    try {
+        Remove-ZoneIdentifier -Path $fullPath
+        $stillMarked = [bool](Get-Item -LiteralPath $fullPath -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+    }
+    catch { }
+    if ($stillMarked -and $proc.NoNewWindow -ne '1') {
+        Show-Warning "Mark of the Web could not be removed (read-only file?). A security warning dialog may block: $fullPath"
+    }
+
     try {
         $process = Start-Process @spParams
 

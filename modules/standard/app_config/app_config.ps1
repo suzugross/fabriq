@@ -91,6 +91,12 @@ $successCount = 0
 $skipCount = 0
 $failCount = 0
 
+# An exe that carries the Mark of the Web makes Start-Process stop at the
+# "Open File - Security Warning" dialog, even unattended. Clear the whole
+# folder, because a setup.exe may launch a companion exe next to it.
+# The catch covers media without stream support, which hold no mark.
+try { Remove-ZoneIdentifier -Path $fileDir } catch { }
+
 foreach ($app in $enabledApps) {
     $appName = if ($app.Description) { $app.Description } else { $app.AppName }
     $installerPath = Join-Path $fileDir $app.FileName
@@ -120,6 +126,12 @@ foreach ($app in $enabledApps) {
             "exe" {
                 Show-Info "Executing EXE installation..."
                 $installerDir = Split-Path $installerPath -Parent
+                # Remove-ZoneIdentifier is silent on failure (e.g. read-only file)
+                $stillMarked = $false
+                try { $stillMarked = [bool](Get-Item -LiteralPath $installerPath -Stream Zone.Identifier -ErrorAction SilentlyContinue) } catch { }
+                if ($stillMarked) {
+                    Show-Warning "Mark of the Web could not be removed (read-only file?). A security warning dialog may block: $($app.FileName)"
+                }
                 if ([string]::IsNullOrWhiteSpace($app.SilentArgs)) {
                     $process = Start-Process $installerPath -WorkingDirectory $installerDir -Wait -PassThru
                 }

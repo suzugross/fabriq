@@ -37,6 +37,13 @@
   過去に漏れていた修正前の実ファイル 10 本すべてで検出できることを確認済み。
 
 ### Fixed
+- modules/standard/app_config (v1.1.0 → v1.1.1 / PATCH), modules/standard/generic_process_runner (v1.2.0 → v1.2.1 / PATCH):
+  **ダウンロードした exe が「開いているファイル - セキュリティの警告」の窓で止まる問題**（TM t-0118）。
+  ブラウザで入手した zip をエクスプローラーで展開すると Mark of the Web（Zone.Identifier）が付き、
+  Start-Process（-NoNewWindow なし）が無人実行でも窓を出して戻らなかった。起動前に既存の公開関数
+  Remove-ZoneIdentifier で印を外す（app_config は file/ 全体、generic_process_runner は起動する exe のみ）。
+  読み取り専用などで印が残った場合は Show-Warning を出して続行する。成否判定と REQUIRES_KERNEL は不変。
+  テスト tests/modules/app_config/MarkOfTheWeb.tests.ps1 を追加。
 - modules/standard/printer_driver_config (v1.3.0 → v1.4.0 / MINOR): **機種の節に OS の版が付いた INF
   （`[EPSON.NTamd64.10.0]` 等）からドライバー名を読めず「No INF files found for current architecture」で止まる問題**（TM t-0117）。
   エプソン PX-S505（PXS505_STD_JP_38005_W64、DriverVer 3.80.05.00）の E1WF1CAJ.INF は `[Manufacturer]` が
