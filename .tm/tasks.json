@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "fabriq",
-  "updatedAt": "2026-12-24T13:17:50+09:00",
+  "updatedAt": "2026-12-24T13:32:15+09:00",
   "tasks": [
     {
       "id": "t-0001",
@@ -1055,6 +1055,33 @@
       "status": "完了",
       "createdAt": "2026-12-24T11:43:37+09:00",
       "updatedAt": "2026-12-24T13:17:50+09:00"
+    },
+    {
+      "id": "t-0119",
+      "title": "Launcher: 初めてサインインするユーザーで、再起動のあと fabriq が立ち上がらない",
+      "content": "NeCu からの依頼 (2026-12-24、テスト用 VM・Windows 11 26H2)。RunOnce の Fabriq.exe が起動した conhost.exe が、初回サインイン直後だけ約 0.1 秒で 0x80070003 で終わり、powershell.exe が起動しない。エラー表示もなく自動再開が止まる。",
+      "claudeNote": "調査 (開発機): conhost.exe は起動に失敗しても終了コード 0 を返すことが多く、終了コードだけでは見分けられない。\n実装: ConhostStarter.cs（両ランチャー共通）。スクリプト先頭の合図 (FABRIQ_LAUNCH_SIGNAL の名前付きイベント) を待ち、合図の前に終わったら 0.5 秒後にやり直す。30 秒で打ち切りエラー表示。合図がなくても 5 秒動いていれば成功。Fabriq.exe / Fabriq_IOS.exe を再ビルド。\n確認 (開発機): 実物の exe と代役スクリプトで、二重起動なし・合図ありは約 0.3 秒で終了。Defender のファイル検査は両方とも検出なし。\n残: 初回サインインでの再開 (NeCu 側の VM)、共有経由の配布で Defender に消されないか (t-0060)。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-12-24T13:32:15+09:00",
+      "updatedAt": "2026-12-24T13:32:15+09:00"
+    },
+    {
+      "id": "t-0120",
+      "title": "log_uploader / credential_config: パスワードに \" があると誤った値が渡る",
+      "content": "NeCu からの依頼 (2026-12-24)。net use の引数で \" が崩れ、log_uploader の認証が失敗する (ExitCode=2)。credential_config も同じ渡し方で、誤ったパスワードを登録して成功と表示する (追加で対応、ユーザー承認)。",
+      "claudeNote": "実装: 引数を規則どおりに囲むローカル関数を両モジュールに追加 (log_uploader 1.1.2 / credential_config 0.1.1)。依頼文の置換だけでは、\" と空白の両方がある値と、空白を含み末尾が \\ の値が崩れるため、全体を囲んで ProcessStartInfo で渡す。\n確認: 代役の net.exe / cmdkey.exe に 12 種の値がそのまま届くことをテスト。修正前のモジュールでは 8 種が失敗。\n残: 本物の共有での認証 (正しい値・間違った値)、cmdkey で登録した値での接続。robocopy_config の標準入力方式は未変更で、実際の画面からの確認が必要 (日本語のパスワードは PS 5.1 の既定で ? に化ける)。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-12-24T13:32:15+09:00",
+      "updatedAt": "2026-12-24T13:32:15+09:00"
+    },
+    {
+      "id": "t-0121",
+      "title": "Register-FabriqRunOnce: 印の付いた Fabriq.exe が再起動後に警告の窓で止まる",
+      "content": "NeCu からの依頼 (2026-12-24)。t-0118 と同じ原因の RunOnce 側。登録する前に Fabriq.exe の Mark of the Web を外す。",
+      "claudeNote": "実装: Register-FabriqRunOnce に加え、自前で RunOnce に登録している restart_config (1.0.1) と fabriq_ios の reload でも外す。外せないときは警告を出して登録を続ける。\n確認: 印あり・読み取り専用で外せない場合をテストに追加。\n残: 印の付いた Fabriq.exe から始めて再起動し、窓が出ないことの実機確認。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-12-24T13:32:15+09:00",
+      "updatedAt": "2026-12-24T13:32:15+09:00"
     }
   ]
 }
