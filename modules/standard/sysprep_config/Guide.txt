@@ -20,7 +20,7 @@ sysprep.exe を実行するモジュールです。
 [sysprep_list.csv]（Sysprep 実行設定 / 有効な 1 行のみ使用）
   Enabled     : 有効フラグ（1=実行, 0=スキップ）
   SysprepExe  : sysprep.exe のフルパス
-  Mode        : 動作モード（oobe / audit）
+  Mode        : 動作モード（oobe / audit。それ以外の値は、何も配置せずに Error）
   Shutdown    : 終了動作（shutdown / reboot / quit）
   DeploySetupComplete : SetupComplete.cmd を配置するか（true / false、省略可）
                 列が無い・空値の場合は true（従来動作）
@@ -31,8 +31,9 @@ sysprep.exe を実行するモジュールです。
   Enabled,SysprepExe,Mode,Shutdown,DeploySetupComplete,Description,Segment
   1,C:\Windows\System32\Sysprep\sysprep.exe,oobe,shutdown,true,Sysprep 実行設定,
 
-  ※ quit を指定した場合は Sysprep 完了後もスクリプトに戻ってきます
-    （終了コードベースで Success / Error 判定）。テスト用途向き。
+  ※ quit を指定した場合は、Sysprep 完了後も PC は止まりません。
+    テスト用途向き。成否の判定は shutdown / reboot と同じです
+    （「Post-Apply Verification」を参照）。
 
   ※ DeploySetupComplete=false を指定すると、SetupComplete.cmd の
     生成・配置、source/ ステージング、C:\Windows\Setup\Scripts の
@@ -238,8 +239,10 @@ SetupComplete は OOBE の後・最初のログオンの前に動くため、デ
 6. 第 2 確認: 「Sysprep 実行の最終確認」（Y/N）
    ※ N 選択時はファイル配置済みで Status=Success を返して終了
 7. sysprep.exe 実行
-   ・Shutdown=shutdown/reboot の場合、PC 停止のため Step 7 後は到達しない
-   ・Shutdown=quit の場合のみ ExitCode で Success/Error 判定
+   ・Sysprep が終わったら、Shutdown の値にかかわらず成否を判定する
+     （「Post-Apply Verification」を参照）
+   ・shutdown / reboot では、判定の途中や結果の記録前に PC が止まることが
+     ある。Sysprep が検証で止まった場合は PC が止まらず、Error になる
 
 ■ AutoPilot
 第 1 確認・第 2 確認ともに Confirm-ModuleExecution 経由なので AutoPilot
@@ -252,19 +255,30 @@ Shutdown を `quit` に設定することで、Sysprep 完了後に Profile が
 継続されます。
 
 ■ Post-Apply Verification
-本モジュールは Post-Apply Verification を実装していません（意図的）。
+Sysprep の終了後に、実際に完了したかを確認します。検証で止まったとき
+（「Windows のインストールを検証できませんでした」の窓で OK を押したとき）は
+終了コードだけでは失敗と分からないため、Windows が記録する状態で判定します。
 
-  理由:
-    Sysprep は /shutdown・/reboot モードでは sysprep.exe 実行完了 = PC 停止
-    であり、スクリプト側で検証ステップを走らせる余地がありません。
-    /quit モードでは検証可能ですが、通常運用ではほぼ使わないため
-    統一的には未実装としています。
-    （ユーザー記憶: `project_verification_exclusions` の方針と整合）
+  Success（Verified=true）になる条件（すべて満たすこと）:
+    ・終了コードが 0
+    ・レジストリ HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State
+      の ImageState が次の値になっている（最大 10 秒待つ）
+        oobe  : IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE
+        audit : IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT
+    ・実行前から ImageState がこの値だった場合は、Sysprep フォルダの
+      Sysprep_succeeded.tag が今回の実行で書かれていること
 
-  New-ModuleResult には -Verified を渡していないため、実行履歴の
-  Verified 列は常に空欄になります。
+  それ以外は Error（Verified=false）です。結果のメッセージに、終了コード、
+  ImageState、今回の実行で setuperr.log に記録された原因のアプリ名が入ります。
+  アプリ名が見つからない場合は、ログの場所が入ります。
 
-  完了検証が必要な場合は以下を手動確認してください:
+  setuperr.log にエラーの行があるかどうかでは判定しません。成功したときにも
+  「BCD:」のエラーが記録されるためです。
+
+  第 2 確認で N を選んだ場合（Sysprep 未実行）と、Sysprep を起動できなかった
+  場合は、Verified 列は空欄です。
+
+  手動で確認する場合は、以下を見てください:
     ・Sysprep ログ          C:\Windows\System32\Sysprep\Panther\setuperr.log
     ・SetupComplete ログ    C:\Windows\Setup\Scripts\SetupComplete.log
     ・生成済み unattend.xml C:\Windows\System32\Sysprep\unattend.xml
@@ -284,3 +298,14 @@ Sysprep 自体が同一イメージに対して連続実行できる回数に制
 ・SetupComplete ログ    : C:\Windows\Setup\Scripts\SetupComplete.log
 ・生成済み unattend.xml : C:\Windows\System32\Sysprep\unattend.xml
 ・生成済み CMD          : C:\Windows\Setup\Scripts\SetupComplete.cmd
+
+・「Sysprep failed」で「blocking apps: ...」と表示される
+  特定のユーザーにだけインストールされ、全ユーザー用に登録（プロビジョニング）
+  されていないストアアプリが残っています。表示されたアプリを、入っている
+  すべてのユーザーから削除して、もう一度実行してください。
+  1 回の実行で、原因のアプリがすべて表示されるとは限りません。削除して
+  再実行すると別のアプリが表示されることがあります。その場合は、
+  エラーが出なくなるまで繰り返してください。
+・「Sysprep failed」で「see ...setuperr.log」と表示される
+  アプリ以外の原因です。表示されたログの、最後の実行の行を確認してください。
+  「BCD:」のエラーは成功時にも出るため、原因ではありません。

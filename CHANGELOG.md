@@ -15,6 +15,16 @@
 
 ## [Unreleased]
 
+### Fixed
+- modules/standard/sysprep_config (v1.3.1 → v1.4.0 / MINOR): **Sysprep が検証で止まっても Success になる問題**（TM t-0126）。
+  終了コードだけで判定していたため、「Windows のインストールを検証できませんでした」の窓で OK を押すと成功と記録されていた。
+  終了コードが 0 で、レジストリの ImageState が期待値（oobe / audit ごと、最大 10 秒待つ）になったときだけ Success
+  （`-Verified $true`）とする。実行前から期待値だった場合は、今回書かれた Sysprep_succeeded.tag も必要。
+  - それ以外は Error（`-Verified $false`）。終了コード、ImageState、今回の実行で setuperr.log に増えた分から読んだ
+    原因のアプリ名をメッセージに出す。成功時にも `BCD:` のエラーが記録されるため、エラー行の有無では判定しない。
+  - Mode が oobe / audit 以外なら、何も配置せずに Error にする。CSV の列、ファイルの生成、REQUIRES_KERNEL は不変。
+  - テスト tests/modules/sysprep_config/ResultCheck.tests.ps1 を追加（実際の sysprep は起動しない）。
+
 ## [3.7.1] - 2026-12-24
 
 ### Added

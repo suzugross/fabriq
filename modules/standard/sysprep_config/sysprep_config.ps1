@@ -8,6 +8,8 @@
 # - Requires administrator privileges
 # - Sysprep execution is irreversible (shutdown/reboot)
 # - Two-phase confirmation for safety
+# - Sysprep can stop at its validation step and still exit with 0, so
+#   success is judged by the ImageState value, not by the exit code alone
 # ========================================
 
 Write-Host ""
@@ -91,6 +93,60 @@ $oobeSettingNames = @(
     "HideOEMRegistrationScreen"
 )
 
+# ========================================
+# Sysprep result check
+# ========================================
+$imageStateKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup\State"
+$imageStateWaitSeconds = 10
+
+# Mode -> ImageState that Windows records when sysprep has completed
+$expectedImageStates = @{
+    "oobe"  = "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE"
+    "audit" = "IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT"
+}
+
+# Returns the current ImageState, or "" when it cannot be read.
+function Get-SysprepImageState {
+    $prop = Get-ItemProperty -LiteralPath $imageStateKey -Name "ImageState" -ErrorAction SilentlyContinue
+    if ($null -eq $prop) { return "" }
+    return [string]$prop.ImageState
+}
+
+# Returns the error lines added to setuperr.log after $Offset (bytes).
+# A log that is now shorter was recreated, so it is read from the start.
+# BCD errors are dropped: a successful sysprep writes them too.
+function Get-SysprepNewLogError {
+    param(
+        [string]$Path,
+        [long]$Offset
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        Show-Warning "Sysprep log not found: $Path"
+        return
+    }
+
+    $text = ""
+    try {
+        $stream = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            if ($stream.Length -ge $Offset) { $null = $stream.Seek($Offset, [System.IO.SeekOrigin]::Begin) }
+            $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
+            $text = $reader.ReadToEnd()
+        }
+        finally {
+            $stream.Dispose()
+        }
+    }
+    catch {
+        Show-Warning "Sysprep log could not be read: $Path - $_"
+        return
+    }
+
+    $text -split "\r?\n" | Where-Object { $_ -match ',\s*Error\s' -and $_ -notmatch 'BCD:' }
+}
+
 
 # ========================================
 # Step 1: Load CSVs (3 files)
@@ -130,6 +186,16 @@ switch ($rawToggle.Trim().ToLowerInvariant()) {
         return (New-ModuleResult -Status "Error" -Message "Invalid DeploySetupComplete value: $rawToggle")
     }
 }
+
+# --- 1-1c: Mode (oobe / audit only; it decides the ImageState expected after
+#     the run, so any other value is an Error before anything is deployed) ---
+$sysprepMode = ([string]$sysprepConfig.Mode).Trim().ToLowerInvariant()
+if (-not $expectedImageStates.ContainsKey($sysprepMode)) {
+    Show-Error "Invalid Mode value: '$($sysprepConfig.Mode)' (expected oobe / audit)"
+    Write-Host ""
+    return (New-ModuleResult -Status "Error" -Message "Invalid Mode value: $($sysprepConfig.Mode)")
+}
+$expectedImageState = $expectedImageStates[$sysprepMode]
 
 # --- 1-2: unattend_list.csv (answer-file settings as key/value rows) ---
 $unattendCsvPath = Join-Path $PSScriptRoot "unattend_list.csv"
@@ -217,7 +283,7 @@ Write-Host "Sysprep Settings" -ForegroundColor Yellow
 Write-Host "========================================" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "  Executable: $($sysprepConfig.SysprepExe)" -ForegroundColor White
-Write-Host "  Mode:       /$($sysprepConfig.Mode)" -ForegroundColor White
+Write-Host "  Mode:       /$sysprepMode" -ForegroundColor White
 Write-Host "  Shutdown:   /$($sysprepConfig.Shutdown)" -ForegroundColor White
 Write-Host ""
 
@@ -538,7 +604,7 @@ Write-Host ""
 # ========================================
 # Step 5.5: Second confirmation (Sysprep execution)
 # ========================================
-$sysprepArgs = "/generalize /$($sysprepConfig.Mode) /$($sysprepConfig.Shutdown) /unattend:$unattendDeployPath"
+$sysprepArgs = "/generalize /$sysprepMode /$($sysprepConfig.Shutdown) /unattend:$unattendDeployPath"
 $sysprepCommand = "$($sysprepConfig.SysprepExe) $sysprepArgs"
 
 Write-Host "========================================" -ForegroundColor Red
@@ -561,21 +627,21 @@ if ($null -ne $cancelResult) {
 
 Write-Host ""
 
+# --- Record the state before the run (compared with the state after it) ---
+$sysprepDir     = Split-Path -Parent $sysprepConfig.SysprepExe
+$setupErrLog    = Join-Path $sysprepDir "Panther\setuperr.log"
+$succeededTag   = Join-Path $sysprepDir "Sysprep_succeeded.tag"
+$stateBefore    = Get-SysprepImageState
+$logOffset      = [long]0
+$logBefore      = Get-Item -LiteralPath $setupErrLog -ErrorAction SilentlyContinue
+if ($null -ne $logBefore) { $logOffset = [long]$logBefore.Length }
+$startTimeUtc   = [DateTime]::UtcNow
+
 # --- Run Sysprep ---
 Show-Info "Executing sysprep..."
 try {
     $proc = Start-Process -FilePath $sysprepConfig.SysprepExe -ArgumentList $sysprepArgs `
         -Wait -PassThru -ErrorAction Stop
-
-    # Only the /quit mode reaches this point
-    if ($proc.ExitCode -ne 0) {
-        Show-Error "Sysprep exited with code: $($proc.ExitCode)"
-        Write-Host ""
-        return (New-ModuleResult -Status "Error" -Message "Sysprep failed (exit code: $($proc.ExitCode))")
-    }
-
-    Show-Success "Sysprep completed (exit code: $($proc.ExitCode))"
-    Write-Host ""
 }
 catch {
     Show-Error "Sysprep execution failed: $_"
@@ -585,8 +651,67 @@ catch {
 
 
 # ========================================
+# Step 5.6: Post-Apply Verification
+# ========================================
+# Control can return here in every Shutdown mode: /shutdown and /reboot only
+# start the stop of the PC, and nothing stops when the validation step fails.
+$exitCode   = $proc.ExitCode
+$confirmed  = $false
+$stateAfter = Get-SysprepImageState
+
+if ($exitCode -eq 0) {
+    # If ImageState already had the expected value, it says nothing about this
+    # run. Sysprep_succeeded.tag must then have been written by this run.
+    $needTag = ($stateBefore -eq $expectedImageState)
+
+    for ($waited = 0; $waited -le $imageStateWaitSeconds; $waited++) {
+        if ($waited -gt 0) {
+            Start-Sleep -Seconds 1
+            $stateAfter = Get-SysprepImageState
+        }
+        if ($stateAfter -ne $expectedImageState) { continue }
+
+        if ($needTag) {
+            $tag = Get-Item -LiteralPath $succeededTag -ErrorAction SilentlyContinue
+            if ($null -eq $tag -or $tag.LastWriteTimeUtc -lt $startTimeUtc) { continue }
+        }
+        $confirmed = $true
+        break
+    }
+}
+
+if (-not $confirmed) {
+    $stateText = if ($stateAfter) { $stateAfter } else { "unreadable" }
+    $reason = "exit code: $exitCode, ImageState: $stateText"
+    if ($exitCode -eq 0 -and $stateAfter -eq $expectedImageState) {
+        $reason += " (already set before this run, no new Sysprep_succeeded.tag)"
+    }
+    Show-Error "Sysprep did not complete ($reason)"
+
+    $newErrors = @(Get-SysprepNewLogError -Path $setupErrLog -Offset $logOffset)
+    $packages = @($newErrors | ForEach-Object {
+        if ($_ -match 'Package (\S+) was installed for a user') { $Matches[1] }
+    } | Select-Object -Unique)
+
+    foreach ($package in $packages) {
+        Show-Error "App blocking sysprep: $package"
+    }
+    $otherErrors = @($newErrors | Where-Object { $_ -notmatch 'Package \S+ was installed for a user' })
+    foreach ($line in ($otherErrors | Select-Object -First 5)) {
+        Write-Host "  $line" -ForegroundColor DarkGray
+    }
+    Write-Host "  Log: $setupErrLog" -ForegroundColor DarkGray
+    Write-Host ""
+
+    $detail = if ($packages.Count -gt 0) { "blocking apps: $($packages -join ', ')" } else { "see $setupErrLog" }
+    return (New-ModuleResult -Status "Error" -Message "Sysprep failed ($reason) - $detail" -Verified $false)
+}
+
+Show-Success "Sysprep completed (exit code: $exitCode, ImageState: $stateAfter)"
+Write-Host ""
+
+
+# ========================================
 # Step 6: Return result
 # ========================================
-# Only the /quit mode reaches this point.
-# /shutdown and /reboot stop the PC, so control never returns here (by design).
-return (New-ModuleResult -Status "Success" -Message "Sysprep completed ($($sysprepConfig.Mode)/$($sysprepConfig.Shutdown))")
+return (New-ModuleResult -Status "Success" -Message "Sysprep completed ($sysprepMode/$($sysprepConfig.Shutdown))" -Verified $true)
