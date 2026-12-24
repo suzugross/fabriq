@@ -52,6 +52,17 @@ public class FabriqConhostStub {
 
 AfterAll {
     Remove-Item Env:FABRIQ_LAUNCH_SIGNAL -ErrorAction SilentlyContinue
+
+    # The stub can stay alive for 3 seconds after its test. Windows does not let
+    # a running program be deleted, so Pester could not clean up TestDrive.
+    $limit = [Diagnostics.Stopwatch]::StartNew()
+    while ((Test-Path -LiteralPath $script:Stub) -and $limit.ElapsedMilliseconds -lt 15000) {
+        try {
+            [IO.File]::Open($script:Stub, 'Open', 'ReadWrite', 'None').Dispose()
+            break
+        }
+        catch { Start-Sleep -Milliseconds 100 }
+    }
 }
 
 Describe 'ConhostStarter' {
