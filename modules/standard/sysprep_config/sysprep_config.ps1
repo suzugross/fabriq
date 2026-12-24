@@ -10,6 +10,9 @@
 # - Two-phase confirmation for safety
 # - Sysprep exits with 0 even when it stops at its validation step, so
 #   success also needs the ImageState value and a new Sysprep_succeeded.tag
+# - resume_state.json (protected passphrase / PIN) is removed right before
+#   sysprep starts, so it does not end up in the image. It is not restored
+#   when sysprep fails: sysprep may still complete after that verdict.
 # ========================================
 
 Write-Host ""
@@ -238,6 +241,13 @@ $copyFileActions = @($setupItems | Where-Object { $_.ActionType -eq "CopyFile" }
 # ========================================
 # Step 2: Prerequisite checks
 # ========================================
+
+# --- Confirm the kernel can remove the resume state (kernel 3.8.0) ---
+if (-not (Get-Command "Clear-FabriqResumeState" -CommandType Function -ErrorAction SilentlyContinue)) {
+    Show-Error "This version of sysprep_config needs kernel 3.8.0 or later. Update kernel/ and run it again."
+    Write-Host ""
+    return (New-ModuleResult -Status "Error" -Message "Kernel is too old (Clear-FabriqResumeState not found). Sysprep not executed.")
+}
 
 # --- Confirm sysprep.exe exists ---
 if (-not (Test-Path $sysprepConfig.SysprepExe)) {
@@ -636,6 +646,20 @@ $logOffset      = [long]0
 $logBefore      = Get-Item -LiteralPath $setupErrLog -ErrorAction SilentlyContinue
 if ($null -ne $logBefore) { $logOffset = [long]$logBefore.Length }
 $startTimeUtc   = [DateTime]::UtcNow
+
+# --- Remove the resume state (anything but a confirmed removal stops here) ---
+$stateCleared = $false
+try {
+    $stateCleared = ((Clear-FabriqResumeState) -eq $true)
+}
+catch {
+    Show-Error "Failed to remove the resume state: $_"
+}
+if (-not $stateCleared) {
+    Show-Error "Sysprep was not executed: resume_state.json (protected passphrase / PIN) would remain in the image."
+    Write-Host ""
+    return (New-ModuleResult -Status "Error" -Message "resume_state.json could not be removed. Sysprep not executed.")
+}
 
 # --- Run Sysprep ---
 Show-Info "Executing sysprep..."

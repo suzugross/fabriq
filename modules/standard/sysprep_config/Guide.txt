@@ -201,6 +201,14 @@ SetupComplete は OOBE の後・最初のログオンの前に動くため、デ
 
 ■ 前提条件
 ・管理者権限が必要です
+・カーネル 3.8.0 以降が必要です。kernel/ と本モジュールは、必ず両方を更新して
+  ください。
+    カーネルだけが古い場合   : 何も配置せずに Error で止まります
+    本モジュールだけが古い場合: 再開用の情報がイメージに残ります
+      （「再開用の情報（resume_state.json）の削除」を参照）
+・プロファイルでは最後に置いてください。Sysprep で PC が止まると、後ろの行は
+  実行されません。quit でも、後ろに __RESTART__ を置くと、再開用の情報が
+  もう一度作られます
 ・sysprep_list.csv の SysprepExe で指定したファイルが存在すること
 ・source/ ディレクトリが存在すること
   （DeploySetupComplete=false かつ CopyFile 行なしの場合は不要）
@@ -238,11 +246,31 @@ SetupComplete は OOBE の後・最初のログオンの前に動くため、デ
         （DeploySetupComplete=false 時はスキップ）
 6. 第 2 確認: 「Sysprep 実行の最終確認」（Y/N）
    ※ N 選択時はファイル配置済みで Status=Success を返して終了
-7. sysprep.exe 実行
+7. 再開用の情報（kernel/json/resume_state.json）を削除
+   ※ 消えたと確認できない場合は、Sysprep を実行せずに Error で終了
+8. sysprep.exe 実行
    ・Sysprep が終わったら、Shutdown の値にかかわらず成否を判定する
      （「Post-Apply Verification」を参照）
    ・shutdown / reboot では、判定の途中や結果の記録前に PC が止まることが
      ある。Sysprep が検証で止まった場合は PC が止まらず、Error になる
+
+■ 再開用の情報（resume_state.json）の削除
+__RESTART__ や [Restart Now] で再起動すると、続きから再開するための情報が
+kernel/json/resume_state.json に保存されます。暗号化したマスターパスフレーズと
+PIN を含むため、マスターイメージに残らないように、Sysprep の直前に削除します。
+
+  ・削除するのは Sysprep を起動する直前だけです。確認で N を選んだ場合や、
+    設定の誤りで手前で終わった場合、本モジュールは削除しません
+    （プロファイルの実行が最後まで進むと、カーネルが削除します）。
+  ・Sysprep が失敗しても元に戻しません。fabriq を開いたままなら、エラー画面の
+    Retry や FlexProfile の画面から、そのままやり直せます。
+    fabriq を閉じた場合は、次は通常の起動になります。パスフレーズの入力と
+    PC の選択をやり直し、Sysprep Config の行だけを実行してください。
+    画面の実行状況と経過時間は引き継がれません。
+  ・この削除は、作成済みのイメージには効きません。以前の版で作ったイメージと、
+    そこから展開した PC では、kernel/json/resume_state.json を手動で削除して
+    ください。
+  ・通常のファイル削除です。ディスクの空き領域までは消去しません。
 
 ■ AutoPilot
 第 1 確認・第 2 確認ともに Confirm-ModuleExecution 経由なので AutoPilot
@@ -298,6 +326,12 @@ Sysprep 自体が同一イメージに対して連続実行できる回数に制
 （既定 3 回）ため、繰返し実行は想定していません。
 
 ■ トラブルシューティング
+・「resume_state.json could not be removed」と表示される
+  ファイルがほかのプログラムで開かれているなどの理由で、削除できていません。
+  Sysprep は実行されていません。すぐ上の表示で理由を確認し、ファイルを開いて
+  いるプログラムを閉じてから、もう一度実行してください。
+・「Kernel is too old」と表示される
+  カーネルが古い版です。kernel/ を 3.8.0 以降に更新してください。
 ・Sysprep ログ          : C:\Windows\System32\Sysprep\Panther\setuperr.log
 ・SetupComplete ログ    : C:\Windows\Setup\Scripts\SetupComplete.log
 ・生成済み unattend.xml : C:\Windows\System32\Sysprep\unattend.xml

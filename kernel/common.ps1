@@ -3928,6 +3928,39 @@ function Remove-ResumeState {
     }
 }
 
+function Clear-FabriqResumeState {
+    # Public API (KERNEL_API.md 1.10). For modules after which this PC must
+    # not resume the profile, e.g. right before sysprep: resume_state.json
+    # holds the protected passphrase / PIN and would end up in the image.
+    # Returns $true only when the file is confirmed to be gone (or was never
+    # there); otherwise shows the reason and returns $false. Never throws.
+    #
+    # The path is read WITHOUT the $script: prefix on purpose. When a module
+    # script calls this function, $script: means the scope of that module,
+    # where the variable does not exist.
+    $statePath = $ResumeStatePath
+    try {
+        if ([string]::IsNullOrWhiteSpace($statePath)) { throw "the path of the file is unknown" }
+
+        # The path is relative. With a wrong current folder the file would
+        # look absent, so the folder has to be there.
+        $stateDir = Split-Path $statePath -Parent
+        if (-not (Test-Path -LiteralPath $stateDir -PathType Container -ErrorAction Stop)) {
+            throw "folder not found: $stateDir (current folder: $((Get-Location).Path))"
+        }
+
+        if (Test-Path -LiteralPath $statePath -ErrorAction Stop) {
+            Remove-Item -LiteralPath $statePath -Force -ErrorAction Stop
+        }
+        if (Test-Path -LiteralPath $statePath -ErrorAction Stop) { throw "the file is still there" }
+        return $true
+    }
+    catch {
+        Show-Error "resume_state.json could not be removed: $($_.Exception.Message)"
+        return $false
+    }
+}
+
 function Reset-FabriqState {
     # ========================================
     # Resets all in-memory session state so that a new kitting

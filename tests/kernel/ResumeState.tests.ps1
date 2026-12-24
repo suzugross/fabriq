@@ -26,6 +26,59 @@ BeforeAll {
     Mock Write-KernelTelemetryEvent { }
 }
 
+Describe 'Clear-FabriqResumeState' {
+
+    BeforeEach {
+        $script:stateDir = Join-Path (Get-Item -LiteralPath 'TestDrive:\').FullName ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:stateDir
+        $script:stateFile = Join-Path $script:stateDir 'resume_state.json'
+        Set-FabriqTestState -ResumeStatePath $script:stateFile
+        Mock Show-Error { }
+    }
+
+    It 'removes the file and returns $true' {
+        Set-Content -LiteralPath $script:stateFile -Value '{}'
+        Clear-FabriqResumeState | Should -BeExactly $true
+        Test-Path -LiteralPath $script:stateFile | Should -BeFalse
+        Should -Invoke Show-Error -Times 0 -Exactly
+    }
+
+    It 'returns $true when there is no file' {
+        Clear-FabriqResumeState | Should -BeExactly $true
+        Should -Invoke Show-Error -Times 0 -Exactly
+    }
+
+    It 'removes a read-only file' {
+        Set-Content -LiteralPath $script:stateFile -Value '{}'
+        (Get-Item -LiteralPath $script:stateFile).IsReadOnly = $true
+        Clear-FabriqResumeState | Should -BeExactly $true
+        Test-Path -LiteralPath $script:stateFile | Should -BeFalse
+    }
+
+    It 'returns $false with the reason when the file is in use' {
+        Set-Content -LiteralPath $script:stateFile -Value '{}'
+        $lock = [System.IO.File]::Open($script:stateFile, 'Open', 'Read', 'None')
+        try {
+            Clear-FabriqResumeState | Should -BeExactly $false
+        }
+        finally { $lock.Dispose() }
+        Test-Path -LiteralPath $script:stateFile | Should -BeTrue
+        Should -Invoke Show-Error -Times 1 -Exactly
+    }
+
+    It 'returns $false when the folder is not there (wrong current folder)' {
+        Set-FabriqTestState -ResumeStatePath (Join-Path $script:stateDir 'no-such-folder\resume_state.json')
+        Clear-FabriqResumeState | Should -BeExactly $false
+        Should -Invoke Show-Error -Times 1 -Exactly
+    }
+
+    It 'returns $false when the path is unknown' {
+        Set-FabriqTestState -ResumeStatePath ''
+        Clear-FabriqResumeState | Should -BeExactly $false
+        Should -Invoke Show-Error -Times 1 -Exactly
+    }
+}
+
 Describe 'Save-ResumeState / Load-ResumeState' {
 
     BeforeEach {

@@ -98,6 +98,7 @@
 |---|---|---|
 | `Invoke-CountdownRestart` | `[-Seconds <int>=5]`（**戻らない**） | カウントダウン表示後 `Restart-Computer -Force`。呼び出し後に制御が戻らない前提で使う（後続処理を書かない） |
 | `Invoke-CountdownSignout` | `[-Seconds <int>=7]`（**戻らない**） | カウントダウン表示後サインアウト（`ExitWindowsEx`）。transcript を閉じてから実行する |
+| `Clear-FabriqResumeState` | なし（bool 返却、since 3.8.0（予定）） | 再開用の `kernel/json/resume_state.json`（DPAPI で保護したパスフレーズ / PIN を含む）を削除し、消えたことを確かめる。消えた、またはもともと無いときだけ `$true`。確認できなければ理由を表示して `$false`（例外は投げない）。実行後にこの PC で再開してはいけないモジュール（Sysprep など）が、最後の操作の直前に呼ぶ。`$false` のときは先へ進まないこと。呼んだあとは `__RESTART__` からの再開ができなくなる |
 | `Remove-ZoneIdentifier` | `-Path <string>` | Mark of the Web（`Zone.Identifier` ADS）除去。ファイル単体／ディレクトリ木の両対応、best-effort（エラーは黙殺） |
 | `Capture-ScreenEvidence` | `-ModuleName <string> [-Status <string>]` | プライマリ画面の PNG を evidence の `auto_capture/` へ保存。kernel の自動撮影と同一関数で、モジュールから任意タイミングの追加撮影に使える。`SetProcessDPIAware` を呼ぶため**プロセスの DPI モードが不可逆に変わる**点に注意 |
 
@@ -381,6 +382,14 @@ formal SemVer の出発点。以下すべて利用可能:
   - 利用モジュール（history_destroyer / file_delete / profile_delete / driver_config）はこの版を要求（`REQUIRES_KERNEL` 3.5.0）。既存モジュールの挙動・他の公開 API への影響なし
 - **§6 deprecated 撤去（内部 / API 影響なし）**: 3.4.0 で deprecated 宣言済みの旧 Status Monitor（`Show-MonitorFailureDialog` / `Start-StatusMonitor` / `Stop-StatusMonitor`、`kernel/ps1/status_monitor.ps1`、`kernel/ps1/art_display.ps1`）を予定どおり削除。後継は in-process Execution Toolbar（3.4.0〜）で機能損失なし
   - ※ `KERNEL_VERSION` 実ファイルの昇格はリリース指示時（現行 `3.4.1` 据置・本節は `[Unreleased]`）
+
+### 3.8.0（予定 — 次のリリース）
+
+- **§1.10 `Clear-FabriqResumeState` 追加（後方互換 / MINOR）**: `resume_state.json` を削除し、消えたことを
+  確かめて bool で返す。内部実装の `Remove-ResumeState`（失敗を見逃す）はモジュールから呼ばないこと。
+  `sysprep_config` が本版を要求（`REQUIRES_KERNEL` 3.8.0）。古いカーネルでは、`sysprep_config` は何も配置せずに
+  Error で止まる
+  - ※ `KERNEL_VERSION` 実ファイルの昇格はリリース指示時（現行 `3.7.1` 据置・本節は `[Unreleased]`）
 
 ### 3.7.0
 
