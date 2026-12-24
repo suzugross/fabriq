@@ -149,16 +149,22 @@ foreach ($batch in $batchList) {
     # Parse success codes list
     $successList = @($successCodes -split ',' | ForEach-Object { [int]$_.Trim() })
 
-    # Build argument list for Start-Process
-    $spArgs = "/c `"$fullPath`""
+    # Build argument list for Start-Process. cmd.exe can remove the first and
+    # the last quote after /c. /s with an extra outer pair makes it remove
+    # exactly that pair, so quotes in Arguments reach the batch unchanged.
+    $batCommand = "`"$fullPath`""
     if (-not [string]::IsNullOrWhiteSpace($batch.Arguments)) {
-        $spArgs = "/c `"$fullPath`" $($batch.Arguments)"
+        $batCommand += " $($batch.Arguments)"
     }
+    $spArgs = "/s /c `"$batCommand`""
 
     try {
         # Simple execution: no output redirection, output goes straight to console
         $proc = Start-Process -FilePath "cmd.exe" -ArgumentList $spArgs `
             -WorkingDirectory $batchWorkDir -PassThru -NoNewWindow
+        # Keep the handle: without it, ExitCode is empty when the process ends
+        # before Wait-Process.
+        $null = $proc.Handle
 
         Show-Info "Process started (PID: $($proc.Id))"
 
@@ -180,6 +186,10 @@ foreach ($batch in $batchList) {
         # Result judgment
         if ($timedOut) {
             Show-Error "$desc : Timed out after $($timeoutSec)s"
+            $failCount++
+        }
+        elseif ($null -eq $exitCode) {
+            Show-Error "$desc : finished, but its exit code could not be read"
             $failCount++
         }
         elseif ($exitCode -in $successList) {

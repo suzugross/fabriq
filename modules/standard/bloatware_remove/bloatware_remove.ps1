@@ -296,13 +296,15 @@ foreach ($item in $enabledItems) {
         try {
             $proc = $null
 
+            # /s with an outer pair of quotes: cmd.exe removes exactly that pair,
+            # so quoted arguments in the uninstall string stay intact.
             switch ($useMethod) {
                 "quiet" {
                     $cmdToRun = Invoke-QuoteUninstallPath $cmdString
                     Show-Info "Method: QuietUninstall"
                     Show-Info "Command: $cmdToRun"
                     $proc = Start-Process -FilePath "cmd.exe" `
-                        -ArgumentList @("/c", $cmdToRun) `
+                        -ArgumentList "/s /c `"$cmdToRun`"" `
                         -Wait -NoNewWindow -PassThru -ErrorAction Stop
                 }
                 "msi" {
@@ -318,7 +320,7 @@ foreach ($item in $enabledItems) {
                     Show-Info "Method: Uninstall"
                     Show-Info "Command: $cmdToRun"
                     $proc = Start-Process -FilePath "cmd.exe" `
-                        -ArgumentList @("/c", $cmdToRun) `
+                        -ArgumentList "/s /c `"$cmdToRun`"" `
                         -Wait -NoNewWindow -PassThru -ErrorAction Stop
                 }
             }
