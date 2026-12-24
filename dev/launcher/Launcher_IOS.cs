@@ -16,8 +16,8 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyProduct("Fabriq IOS")]
 [assembly: AssemblyDescription("Cisco IOS-style joke shell over the Fabriq kitting framework")]
 [assembly: AssemblyCompany("Fabriq Project")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyFileVersion("0.1.1.0")]
 
 namespace FabriqIos
 {
@@ -78,7 +78,19 @@ namespace FabriqIos
                     WindowStyle = ProcessWindowStyle.Minimized,
                 };
 
-                Process.Start(psi);
+                // Retries when conhost.exe ends before the script runs
+                // (seen right after a user's first sign-in).
+                string failure = Fabriq.ConhostStarter.Start(
+                    psi,
+                    Fabriq.ConhostStarter.DefaultWatchMs,
+                    Fabriq.ConhostStarter.DefaultRetryDelayMs,
+                    Fabriq.ConhostStarter.DefaultBudgetMs);
+                if (failure != null)
+                {
+                    ShowError("The Fabriq IOS console could not be started.\n\n" + failure
+                        + "\n\nStart Fabriq_IOS.exe again.");
+                    return 3;
+                }
                 return 0;
             }
             catch (Exception ex)

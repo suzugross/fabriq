@@ -37,6 +37,16 @@
   過去に漏れていた修正前の実ファイル 10 本すべてで検出できることを確認済み。
 
 ### Fixed
+- dev/launcher (Fabriq.exe v2.1.0 → v2.1.1, Fabriq_IOS.exe v0.1.0 → v0.1.1、両方とも再ビルド), kernel/main.ps1,
+  apps/fabriq_ios (v0.7.2 → v0.7.3 / PATCH): **初めてサインインするユーザーで、再起動のあと fabriq が立ち上がらない問題**
+  （TM t-0119）。初回サインインの直後は conhost.exe が powershell.exe を起動しないまま約 0.1 秒で終わることがあり、
+  Launcher は結果を見ずに終わっていたため、1 回きりの RunOnce が無言で失われていた。Launcher は、スクリプトが
+  動き始めるまで conhost.exe を 0.5 秒おきにやり直す（合計 30 秒で打ち切り、終了コードをエラー画面に出す）。
+  - 動き始めたかは終了コードではなく、スクリプトの先頭から送る合図（環境変数 `FABRIQ_LAUNCH_SIGNAL` が指す
+    名前付きイベント）で判断する。conhost.exe は起動に失敗しても 0 を返すことがあるため。合図のあとは、
+    スクリプトがすぐ `exit 1` で終わってもやり直さない（二重に起動しない）。
+  - 合図がなくても 5 秒動いていれば起動したとみなす（古い main.ps1 との組み合わせ、遅い PC）。
+  - 共通処理は dev/launcher/ConhostStarter.cs。テスト tests/launcher/ConhostStarter.tests.ps1 を追加。
 - modules/standard/app_config (v1.1.0 → v1.1.1 / PATCH), modules/standard/generic_process_runner (v1.2.0 → v1.2.1 / PATCH):
   **ダウンロードした exe が「開いているファイル - セキュリティの警告」の窓で止まる問題**（TM t-0118）。
   ブラウザで入手した zip をエクスプローラーで展開すると Mark of the Web（Zone.Identifier）が付き、

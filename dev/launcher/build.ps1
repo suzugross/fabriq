@@ -250,10 +250,11 @@ public static class IconApi {
 # Step 3: Verify source files
 # ========================================
 $sourceCs   = Join-Path $scriptDir 'Launcher.cs'
+$starterCs  = Join-Path $scriptDir 'ConhostStarter.cs'
 $manifest   = Join-Path $scriptDir 'app.manifest'
 $outputExe  = Join-Path $fabriqRoot 'Fabriq.exe'
 
-foreach ($required in @($sourceCs, $manifest)) {
+foreach ($required in @($sourceCs, $starterCs, $manifest)) {
     if (-not (Test-Path $required)) {
         Show-Error "Required file missing: $required"
         exit 1
@@ -283,7 +284,8 @@ $cscArgs = @(
     "/win32icon:$iconPath",
     "/win32manifest:$manifest",
     "/out:$outputExe",
-    $sourceCs
+    $sourceCs,
+    $starterCs
 )
 
 $proc = Start-Process -FilePath $csc -ArgumentList $cscArgs `

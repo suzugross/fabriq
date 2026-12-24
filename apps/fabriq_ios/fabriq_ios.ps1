@@ -4,6 +4,13 @@
 # Comments are English-only per project policy.
 # ============================================================
 
+# Tell the launcher that this script is running, so that it does not start
+# the console again (dev/launcher/ConhostStarter.cs). Absent for .bat starts.
+if ($env:FABRIQ_LAUNCH_SIGNAL) {
+    try { [void][System.Threading.EventWaitHandle]::OpenExisting($env:FABRIQ_LAUNCH_SIGNAL).Set() } catch { }
+    Remove-Item Env:FABRIQ_LAUNCH_SIGNAL -ErrorAction SilentlyContinue
+}
+
 # Self-spawn guard. When invoked in-process (e.g. from
 # fabriq_operator's FabriqApps dialog via & $appPath), re-launch
 # in an isolated powershell.exe subprocess and return. This keeps

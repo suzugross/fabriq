@@ -14,6 +14,7 @@
 | ファイル | 役割 |
 |---|---|
 | `Launcher.cs` | C# ソース。自身のディレクトリを cwd にして `conhost + powershell -File kernel\main.ps1` を起動 |
+| `ConhostStarter.cs` | `Launcher.cs` / `Launcher_IOS.cs` の共通処理。スクリプトが動き始めるまで `conhost.exe` をやり直す |
 | `app.manifest` | UAC `requireAdministrator` を指定。ダブルクリック時に直接 UAC ダイアログが出る |
 | `fabriq.ico` | アイコン（初回ビルド時に `shell32.dll` から仮アイコンを自動抽出） |
 | `build.ps1` | ビルドスクリプト。`csc.exe` を呼び出して `..\..\Fabriq.exe` を生成 |
@@ -41,10 +42,18 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 以下のいずれかを変更した場合に再ビルドが必要です：
 
 - `Launcher.cs` （製品名・バージョン・起動ロジック）
+- `ConhostStarter.cs` （やり直しの処理。`Fabriq_IOS.exe` も `build_ios.ps1` で再ビルドする）
 - `app.manifest` （UAC 設定・対応OS）
 - `fabriq.ico` （アイコン差し替え）
 
 fabriq 本体（`kernel/`, `modules/`, `main.ps1` など）を変更しても**再ビルドは不要**です。ランチャーはあくまで `kernel\main.ps1` を実行するだけのラッパーなので、main.ps1 側の変更はそのまま反映されます。
+
+## 起動のやり直し
+
+初めてサインインするユーザーでは、サインイン直後の `conhost.exe` が何も起動せずに終わることがあります。
+ランチャーは、スクリプトが先頭で送る合図（環境変数 `FABRIQ_LAUNCH_SIGNAL` が指す名前付きイベント）を待ち、
+合図の前に `conhost.exe` が終わったら 0.5 秒後にやり直します。合計 30 秒で打ち切り、エラー画面を出します。
+合図がなくても 5 秒動いていれば起動したとみなします。`Fabriq.bat` にはこの処理はありません。
 
 ## 既存の Fabriq.bat との関係
 

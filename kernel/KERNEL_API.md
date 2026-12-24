@@ -202,6 +202,7 @@ return (New-BatchResult -Success 3 -Skip 1 -Fail 0 -Title "Foo Results" -Verifie
 - `Resolve-ProfileModules` / `Initialize-ModuleSystem` / `Build-CategoryMenu` / `Load-Profiles`
 - `Save-ResumeState` / `Load-ResumeState` / `Remove-ResumeState` / `Restore-HostEnvironment`
 - `Register-FabriqRunOnce`（`Invoke-CountdownRestart` は 2026-07-02 に §1.10 で公開宣言へ移動）
+- 環境変数 `FABRIQ_LAUNCH_SIGNAL`（ランチャー → `kernel/main.ps1` / `fabriq_ios.ps1`。起動の合図に使う名前付きイベントの名前。スクリプトが先頭で読んで消すため、モジュールからは見えない）
 - `Write-ExecutionHistory` / `Initialize-ExecutionHistory` / `Restore-ExecutionHistory` / `Export-ExecutionHistory` / `Export-HtmlChecklist`
 - `Initialize-EvidenceBasePath`（`Capture-ScreenEvidence` は 2026-07-02 に §1.10 で公開宣言へ移動）
 - `Write-StatusFile` / `Remove-StatusFile`

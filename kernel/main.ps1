@@ -8,6 +8,13 @@ param(
     [switch]$NoGui
 )
 
+# Tell the launcher that this script is running, so that it does not start
+# the console again (dev/launcher/ConhostStarter.cs). Absent for .bat starts.
+if ($env:FABRIQ_LAUNCH_SIGNAL) {
+    try { [void][System.Threading.EventWaitHandle]::OpenExisting($env:FABRIQ_LAUNCH_SIGNAL).Set() } catch { }
+    Remove-Item Env:FABRIQ_LAUNCH_SIGNAL -ErrorAction SilentlyContinue
+}
+
 # ========================================
 # Load Common Function Library
 # ========================================

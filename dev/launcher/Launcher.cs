@@ -15,8 +15,8 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyProduct("Fabriq")]
 [assembly: AssemblyDescription("Windows kitting automation framework")]
 [assembly: AssemblyCompany("Fabriq Project")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.1.1.0")]
+[assembly: AssemblyFileVersion("2.1.1.0")]
 
 namespace Fabriq
 {
@@ -59,8 +59,9 @@ namespace Fabriq
 
                 // Launch via conhost.exe to match the behavior of Fabriq.bat
                 // (reliable window-size control; Windows Terminal ignores mode con).
-                // Fire-and-forget: the launcher exits immediately after starting
-                // the child so UAC flow feels like a native app launch.
+                // The launcher exits as soon as main.ps1 reports that it is
+                // running; ConhostStarter retries when conhost.exe ends before
+                // that (seen right after a user's first sign-in).
                 // UseShellExecute = true ensures the child is launched via
                 // ShellExecuteEx and gets its own fresh console window, matching
                 // the experience of double-clicking conhost.exe from Explorer.
@@ -75,7 +76,17 @@ namespace Fabriq
                     UseShellExecute = true,
                 };
 
-                Process.Start(psi);
+                string failure = ConhostStarter.Start(
+                    psi,
+                    ConhostStarter.DefaultWatchMs,
+                    ConhostStarter.DefaultRetryDelayMs,
+                    ConhostStarter.DefaultBudgetMs);
+                if (failure != null)
+                {
+                    ShowError("The Fabriq console could not be started.\n\n" + failure
+                        + "\n\nStart Fabriq.exe again. A run waiting to resume continues from where it stopped.");
+                    return 3;
+                }
                 return 0;
             }
             catch (Exception ex)

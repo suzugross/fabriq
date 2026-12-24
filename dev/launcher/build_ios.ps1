@@ -46,10 +46,11 @@ if (-not (Test-Path $iconPath)) {
 }
 
 $sourceCs   = Join-Path $scriptDir 'Launcher_IOS.cs'
+$starterCs  = Join-Path $scriptDir 'ConhostStarter.cs'
 $manifest   = Join-Path $scriptDir 'app_ios.manifest'
 $outputExe  = Join-Path $fabriqRoot 'Fabriq_IOS.exe'
 
-foreach ($required in @($sourceCs, $manifest)) {
+foreach ($required in @($sourceCs, $starterCs, $manifest)) {
     if (-not (Test-Path $required)) {
         Show-Error "Required file missing: $required"
         exit 1
@@ -79,6 +80,7 @@ if ($iconPath) {
     $cscArgs += "/win32icon:$iconPath"
 }
 $cscArgs += $sourceCs
+$cscArgs += $starterCs
 
 $proc = Start-Process -FilePath $csc -ArgumentList $cscArgs `
     -NoNewWindow -Wait -PassThru `
