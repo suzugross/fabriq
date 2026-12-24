@@ -47,6 +47,13 @@
     スクリプトがすぐ `exit 1` で終わってもやり直さない（二重に起動しない）。
   - 合図がなくても 5 秒動いていれば起動したとみなす（古い main.ps1 との組み合わせ、遅い PC）。
   - 共通処理は dev/launcher/ConhostStarter.cs。テスト tests/launcher/ConhostStarter.tests.ps1 を追加。
+- modules/extended/log_uploader (v1.1.1 → v1.1.2 / PATCH), modules/standard/credential_config (v0.1.0 → v0.1.1 / PATCH):
+  **パスワードに `"` があると、変わった値が net.exe / cmdkey.exe に渡る問題**（TM t-0120）。Windows PowerShell 5.1 の
+  引数の渡し方によるもので、空白を含み末尾が `\` の値でも起きる。log_uploader は認証に失敗し、credential_config は
+  誤ったパスワードを登録したまま成功と表示していた。引数を規則どおりに囲んで渡すローカル関数
+  `ConvertTo-NativeArgument` / `Invoke-NativeQuiet` を両モジュールに追加した。コマンドの出力は表示しない。
+  成否の判定（終了コード）は不変。log_uploader の標準入力は閉じて渡すため、入力待ちで止まらない。
+  テスト tests/modules/log_uploader/PasswordArgument.tests.ps1 を追加。
 - modules/standard/app_config (v1.1.0 → v1.1.1 / PATCH), modules/standard/generic_process_runner (v1.2.0 → v1.2.1 / PATCH):
   **ダウンロードした exe が「開いているファイル - セキュリティの警告」の窓で止まる問題**（TM t-0118）。
   ブラウザで入手した zip をエクスプローラーで展開すると Mark of the Web（Zone.Identifier）が付き、

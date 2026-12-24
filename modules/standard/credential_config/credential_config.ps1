@@ -46,6 +46,46 @@ function Get-MaskedSecret {
     return "**"
 }
 
+# Windows PowerShell 5.1 breaks a native argument that holds a double quote,
+# or that holds a space and ends with a backslash, and the password then
+# arrives changed. Build the command line here with the standard quoting rules
+# and return only the exit code: the output is dropped, so nothing secret
+# can reach the console or the transcript.
+function ConvertTo-NativeArgument {
+    param([string]$Value)
+    $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+function Invoke-NativeQuiet {
+    param(
+        [Parameter(Mandatory)][string]$FileName,
+        [Parameter(Mandatory)][string[]]$ArgumentList
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = (Get-Command $FileName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $psi.Arguments = ($ArgumentList | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
+    $psi.UseShellExecute        = $false
+    $psi.CreateNoWindow         = $true
+    $psi.RedirectStandardInput  = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError  = $true
+
+    $process = [System.Diagnostics.Process]::Start($psi)
+    try {
+        # Closed stdin: a prompt fails at once instead of waiting forever
+        $process.StandardInput.Close()
+        $errorText = $process.StandardError.ReadToEndAsync()
+        $null = $process.StandardOutput.ReadToEnd()
+        $null = $errorText.Result
+        $process.WaitForExit()
+        return $process.ExitCode
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
 function Resolve-CredentialPlan {
     # Normalizes one CSV row into an apply plan, or returns an invalid marker
     # with a human-readable reason. Computes the effective cmdkey target
@@ -224,15 +264,14 @@ foreach ($plan in $plans) {
     $current++
     Write-Host "[$current/$total] $($plan.DisplayName)" -ForegroundColor Cyan
 
-    # Build the argument list so the password is a single argv element,
-    # never string-interpolated into a command line. cmdkey output is
-    # discarded; we report our own masked result so the secret never
-    # reaches the transcript or an error message.
+    # Invoke-NativeQuiet quotes each element, so the password arrives as one
+    # unchanged argument. cmdkey output is discarded; we report our own
+    # masked result so the secret never reaches the transcript or an error
+    # message.
     $cmdkeyArgs = @($plan.Verb, "/user:$($plan.User)", "/pass:$($plan.Password)")
 
     try {
-        & cmdkey.exe @cmdkeyArgs 2>&1 | Out-Null
-        $exitCode = $LASTEXITCODE
+        $exitCode = Invoke-NativeQuiet -FileName 'cmdkey.exe' -ArgumentList $cmdkeyArgs
 
         if ($exitCode -eq 0) {
             Show-Success "Registered: $($plan.DisplayName) [$($plan.TypeLabel)] -> $($plan.EffectiveTarget) (user $($plan.User))"

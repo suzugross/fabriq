@@ -122,6 +122,49 @@ function Invoke-UploadCopy {
 }
 
 # ========================================
+# Helper: native command with a password argument
+# ========================================
+# Windows PowerShell 5.1 breaks a native argument that holds a double quote,
+# or that holds a space and ends with a backslash, and the password then
+# arrives changed. Build the command line here with the standard quoting rules
+# and return only the exit code: the output is dropped, so nothing secret
+# can reach the console or the transcript.
+function ConvertTo-NativeArgument {
+    param([string]$Value)
+    $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+function Invoke-NativeQuiet {
+    param(
+        [Parameter(Mandatory)][string]$FileName,
+        [Parameter(Mandatory)][string[]]$ArgumentList
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = (Get-Command $FileName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $psi.Arguments = ($ArgumentList | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
+    $psi.UseShellExecute        = $false
+    $psi.CreateNoWindow         = $true
+    $psi.RedirectStandardInput  = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError  = $true
+
+    $process = [System.Diagnostics.Process]::Start($psi)
+    try {
+        # Closed stdin: a prompt fails at once instead of waiting forever
+        $process.StandardInput.Close()
+        $errorText = $process.StandardError.ReadToEndAsync()
+        $null = $process.StandardOutput.ReadToEnd()
+        $null = $errorText.Result
+        $process.WaitForExit()
+        return $process.ExitCode
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
+# ========================================
 # Copy to each destination
 # ========================================
 $successCount = 0
@@ -147,8 +190,13 @@ foreach ($dest in $destinations) {
             $uncShare = $Matches[1]
             Show-Info "Authenticating: $uncShare (User: $($dest.AuthUser))"
 
-            $null = & net use $uncShare "$($dest.AuthPass)" /user:"$($dest.AuthUser)" 2>&1
-            $netExitCode = $LASTEXITCODE
+            # $_ is left out on purpose: it must never carry the password
+            $netExitCode = -1
+            try {
+                $netExitCode = Invoke-NativeQuiet -FileName 'net.exe' -ArgumentList @(
+                    'use', $uncShare, "$($dest.AuthPass)", "/user:$($dest.AuthUser)")
+            }
+            catch { }
 
             if ($netExitCode -ne 0) {
                 Show-Error "net use failed (ExitCode=$netExitCode): $uncShare"
