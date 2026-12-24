@@ -42,6 +42,14 @@
   - 実行は AutoPilot、完了は手動のまま（自動で Complete しない）。Linear の状態ファイルは不変。旧版が書いた状態ファイルは、
     `__RESTART__` によるものなら完了待ちとして開く。公開 API への影響なし（`KERNEL_API.md` §6 の内部実装）。
   - テスト tests/kernel/FlexPendingFinalize.tests.ps1 を追加。
+- kernel/main.ps1 + kernel/common.ps1: **FlexProfile で Complete したチェックリストの ELAPSED TIME がいつも `00:00:00` になる問題**。
+  Complete が経過時間を渡していなかった。最初に行を実行した時刻から、最後の実行または再起動が終わった時刻までを出す。
+  何回かに分けて流しても、再起動をまたいでも、最初から数える。Complete を押すまでの待ち時間は入らない。
+  - [Restart Now] が、最初の開始ではなくボタンを押した時刻を `resume_state.json` に保存していたのも直した（項目の追加はない）。
+  - メイン画面の Regenerate Checklist も同じ時間を出す（これまでは、普通のプロファイルのあとでも `00:00:00`）。
+  - **表示の変更**: 時間が分からないとき（何も実行していない、時計が戻された）は、`00:00:00` ではなく `-` と出す。
+  - 約 24.8 日を超えると、テレメトリの `finalize.start` が記録されない問題も直した。公開 API への影響なし。
+  - テスト tests/kernel/ProfileElapsedTime.tests.ps1 を追加。
 - modules/standard/bitlocker_config (v1.2.0 → v1.3.0 / MINOR): **自動ロック解除が使えない状態でも Success になる問題**。
   `Enable-BitLockerAutoUnlock` の失敗が警告だけで成功に数えられ、鍵が実行したユーザー専用に保存されたとき
   （ほかのユーザーとサインイン前には開かない）も分からなかった。

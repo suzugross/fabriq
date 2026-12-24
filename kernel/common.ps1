@@ -70,6 +70,12 @@ $script:ExecutionResults = @()
 # re-importing execution_history.csv. Reset by Reset-FabriqState.
 $script:LastBatchResults = @()
 
+# First start / last end of the profile runs in this session, used for the
+# checklist's elapsed time: ProfileName -> @{ Start; End } (datetime).
+# Written by Invoke-BatchExecution and the FlexProfile resume block, read by
+# Get-ProfileElapsedTime. Reset by Reset-FabriqState.
+$script:ProfileRunTimes = @{}
+
 $script:SessionID = Get-Date -Format "yyyyMMdd_HHmmss"
 $script:HistoryPath = ".\logs\history\execution_history.csv"
 $script:ProfilesDir = ".\profiles"
@@ -2951,7 +2957,11 @@ function Export-HtmlChecklist {
     $kanriNo     = if ($env:SELECTED_KANRI_NO)    { $env:SELECTED_KANRI_NO }    else { "-" }
     $oldPcName   = if ($env:SELECTED_OLD_PCNAME)  { $env:SELECTED_OLD_PCNAME }  else { "-" }
     $generatedAt = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    $elapsedStr  = "{0:D2}:{1:D2}:{2:D2}" -f [int][math]::Floor($ElapsedTime.TotalHours), $ElapsedTime.Minutes, $ElapsedTime.Seconds
+    # "-": never measured, or the clock was set back during the run.
+    $elapsedStr  = if ($ElapsedTime -gt [System.TimeSpan]::Zero) {
+        "{0:D2}:{1:D2}:{2:D2}" -f [int][math]::Floor($ElapsedTime.TotalHours), $ElapsedTime.Minutes, $ElapsedTime.Seconds
+    }
+    else { "-" }
 
     # Profile data overlay (dev/PROFILE_DATA_OVERLAY_PLAN.md section 4.3): record
     # which data set produced this run, so shipping the wrong configuration set
@@ -3597,6 +3607,16 @@ function Clear-FabriqAutoLogon {
     }
 }
 
+function Get-ProfileElapsedTime {
+    # From the first run of the profile to the end of its last run or
+    # restart. Zero when it has not run in this session.
+    param([string]$ProfileName)
+
+    $runTimes = $script:ProfileRunTimes[$ProfileName]
+    if ($null -eq $runTimes) { return [TimeSpan]::Zero }
+    return $runTimes.End - $runTimes.Start
+}
+
 # ========================================
 # Profile Completion Pipeline (Linear auto-finalize / [cl] regen / Flex Complete)
 # ========================================
@@ -3623,7 +3643,7 @@ function Complete-ProfileExecution {
         [Parameter(Mandatory)][string]$ProfileName,
         [Parameter(Mandatory)][string]$ProfilePath,
         [Parameter(Mandatory)][AllowEmptyCollection()][array]$DefinedModules,
-        [TimeSpan]$ElapsedTime = [TimeSpan]::Zero,
+        [TimeSpan]$ElapsedTime = (Get-ProfileElapsedTime -ProfileName $ProfileName),
         [ValidateSet('Auto','Manual')][string]$Mode = 'Auto'
     )
 
@@ -3632,7 +3652,7 @@ function Complete-ProfileExecution {
         Write-KernelTelemetryEvent -Type "finalize.start" -Data ([ordered]@{
             profileName    = $ProfileName
             mode           = $Mode
-            elapsedMs      = [int]$ElapsedTime.TotalMilliseconds
+            elapsedMs      = [long]$ElapsedTime.TotalMilliseconds
             definedModules = @($DefinedModules).Count
         })
     } catch { }
@@ -3961,6 +3981,7 @@ function Reset-FabriqState {
     # ----------------------------------------
     $script:ExecutionResults = @()
     $script:LastBatchResults = @()
+    $script:ProfileRunTimes  = @{}
     $script:SessionID        = Get-Date -Format "yyyyMMdd_HHmmss"
 
     # ----------------------------------------

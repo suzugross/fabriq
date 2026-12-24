@@ -360,6 +360,11 @@ function Invoke-BatchExecution {
     $completedResults = @()
     $script:LastBatchResults = @()
 
+    # Entry of this profile in $script:ProfileRunTimes. Stays $null for a
+    # canceled or non-profile batch, which must not touch the times.
+    $runTimes = $null
+    $batchEnd = $null
+
     try {
 
     # Confirm execution
@@ -369,6 +374,15 @@ function Invoke-BatchExecution {
     }
 
     Clear-ExecutionResults
+
+    # Linear runs the whole profile, so each run is timed anew. A FlexProfile
+    # is run in pieces: the first piece keeps the start, also across restarts.
+    if (-not [string]::IsNullOrEmpty($ProfileName)) {
+        if ($ExecutionMode -ne 'Flex' -or -not $script:ProfileRunTimes.ContainsKey($ProfileName)) {
+            $script:ProfileRunTimes[$ProfileName] = @{ Start = $ProfileStartTime; End = $ProfileStartTime }
+        }
+        $runTimes = $script:ProfileRunTimes[$ProfileName]
+    }
 
     # Profile data overlay context (dev/PROFILE_DATA_OVERLAY_PLAN.md). Every
     # profile execution path (Linear / Flex / resume 2nd leg) passes through
@@ -536,7 +550,7 @@ function Invoke-BatchExecution {
                              -ProfileName $ProfileName `
                              -ResumeAfterOrder $module.Order `
                              -CompletedModules $completedResults `
-                             -ProfileStartTime $ProfileStartTime `
+                             -ProfileStartTime $(if ($null -ne $runTimes) { $runTimes.Start } else { $ProfileStartTime }) `
                              -ExecutionMode $ExecutionMode `
                              -SelectedOrders $SelectedOrders `
                              -ModuleStates $ModuleStates `
@@ -775,7 +789,8 @@ function Invoke-BatchExecution {
     # Calculate elapsed time as a single subtraction from the absolute
     # profile start timestamp. Naturally includes reboot/login/startup
     # gaps for profiles with __RESTART__ markers.
-    $batchElapsed = (Get-Date) - $ProfileStartTime
+    $batchEnd = Get-Date
+    $batchElapsed = $batchEnd - $ProfileStartTime
 
     Show-ExecutionSummary -ElapsedTime $batchElapsed
 
@@ -810,6 +825,11 @@ function Invoke-BatchExecution {
         # runs; the post-restart resume call rewrites this with the
         # post-restart segment only, which is the intended semantic.
         $script:LastBatchResults = $completedResults
+        # End of the run: the natural end taken above (finalize and its
+        # viewer are not part of the run), or now after a mid-batch throw.
+        if ($null -ne $runTimes) {
+            $runTimes.End = if ($null -ne $batchEnd) { $batchEnd } else { Get-Date }
+        }
         # Clear telemetry profile context so it doesn't leak into ad-hoc
         # module runs invoked outside Invoke-BatchExecution.
         $global:_FabriqCurrentProfileContext = $null
@@ -1023,11 +1043,14 @@ function Invoke-FlexProfileLoop {
                 # ResumeAfterOrder=-1 sentinel: post-reboot path simply
                 # reopens the FlexProfile dashboard (no Linear-style
                 # auto-continuation of "Order > N" remaining modules).
+                # Nothing run yet: the restart is the first step.
+                $runTimes = $script:ProfileRunTimes[$ProfileName]
                 Save-ResumeState `
                     -ProfilePath        $ProfilePath `
                     -ProfileName        $ProfileName `
                     -ResumeAfterOrder   -1 `
                     -CompletedModules   @() `
+                    -ProfileStartTime   $(if ($null -ne $runTimes) { $runTimes.Start } else { Get-Date }) `
                     -ExecutionMode      'Flex' `
                     -SelectedOrders     @($flex.SelectedOrders) `
                     -ModuleStates       $moduleStates `
@@ -1891,6 +1914,25 @@ if ($isFlexResuming) {
         [int]$resumeState.ResumeAfterOrder -ge 0
     }
 
+    # Restore the first start, whether or not anything is left to run. The
+    # restart was the last step so far, and it ends here.
+    $flexResumedStart = $null
+    if ($resumeState.ProfileStartTime) {
+        try {
+            $flexResumedStart = [datetime]::Parse($resumeState.ProfileStartTime)
+        }
+        catch {
+            Show-Warning "Failed to parse FlexProfile resume_state ProfileStartTime ('$($resumeState.ProfileStartTime)'): $_"
+        }
+    }
+    if ($null -ne $flexResumedStart) {
+        $script:ProfileRunTimes[$resumeState.ProfileName] = @{ Start = $flexResumedStart; End = Get-Date }
+    }
+    else {
+        Show-Warning "The start time of this profile is unknown - elapsed time will not include the part before the restart."
+        $flexResumedStart = Get-Date
+    }
+
     if ($flexAutoContinue) {
         # Auto-continue: build remaining set as
         # (Order > ResumeAfterOrder) intersect SelectedOrders so we re-run only
@@ -1920,18 +1962,6 @@ if ($isFlexResuming) {
             }
             $flexRestartOrder = if ($null -ne $resumeState.ResumeAfterOrder) { [int]$resumeState.ResumeAfterOrder } else { 0 }
             Add-ExecutionResult -Operation "[RESTART]" -Status "Success" -Message "Resumed after restart" -Order $flexRestartOrder -ProfileName $resumeState.ProfileName
-
-            # Restore absolute profile start timestamp for accurate elapsed display
-            $flexResumedStart = $null
-            if ($resumeState.ProfileStartTime) {
-                try {
-                    $flexResumedStart = [datetime]::Parse($resumeState.ProfileStartTime)
-                }
-                catch {
-                    Show-Warning "Failed to parse FlexProfile resume_state ProfileStartTime ('$($resumeState.ProfileStartTime)'): $_"
-                }
-            }
-            if ($null -eq $flexResumedStart) { $flexResumedStart = Get-Date }
 
             $flexResumeWaitSec = if ($resumeState.AutoPilotWaitSec) { [int]$resumeState.AutoPilotWaitSec } else { 3 }
 
