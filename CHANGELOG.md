@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+## [3.7.1] - 2026-12-24
+
 ### Added
 - modules/extended/history_destroyer (v1.4.0 → v1.5.0 / MINOR): **PowerShell（PSReadLine）のコマンド履歴ファイル
   `ConsoleHost_history.txt` を削除対象に追加**（TM t-0116）。`destroy_list.csv` に `PowerShellHistory` グループの

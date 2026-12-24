@@ -1,5 +1,5 @@
 ﻿# ========================================
-# Easy Kitting Batch - Common Function Library v3.7.0
+# Easy Kitting Batch - Common Function Library v3.7.1
 # ========================================
 
 # ----------------------------------------
