@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "fabriq",
-  "updatedAt": "2026-12-24T11:43:37+09:00",
+  "updatedAt": "2026-12-24T13:17:50+09:00",
   "tasks": [
     {
       "id": "t-0001",
@@ -1051,10 +1051,10 @@
       "id": "t-0118",
       "title": "app_config / generic_process_runner: ダウンロードした exe がセキュリティの警告の窓で止まる問題",
       "content": "ブラウザで落とした zip を展開すると全ファイルに Mark of the Web が付き、署名のない exe が無人実行でも「実行しますか？」の窓で止まる（ユーザー報告）。exe を起動する前に Remove-ZoneIdentifier で印を外す。",
-      "claudeNote": "調査 (開発機・PS 5.1・署名なし自作 exe で実測): 印あり + Start-Process は「開いているファイル - セキュリティの警告」で停止。印を外す / -NoNewWindow / cmd /c 経由は停止しない。エクスプローラー展開は印が付き、Expand-Archive は付かない。読み取り専用ファイルは Remove-ZoneIdentifier でも印が残る（エラーなし）。\n\n実装: app_config 1.1.1 = file/ 全体、generic_process_runner 1.2.1 = 起動する exe のみ、起動前に印を外す。残った場合は Show-Warning で続行。テスト tests/modules/app_config/MarkOfTheWeb.tests.ps1 を追加。\n\n未実施: 修正後のテスト（追加テストを含む run_tests.ps1、VM 実機）は NeCu 側のセッションでまとめて行う（ユーザー指示）。署名あり exe / msi / FAT・exFAT 媒体は未確認。",
-      "status": "レビュー待ち",
+      "claudeNote": "調査 (開発機・PS 5.1・署名なし自作 exe で実測): 印あり + Start-Process は「開いているファイル - セキュリティの警告」で停止。印を外す / -NoNewWindow / cmd /c 経由は停止しない。エクスプローラー展開は印が付き、Expand-Archive は付かない。読み取り専用ファイルは Remove-ZoneIdentifier でも印が残る（エラーなし）。\n\n実装: app_config 1.1.1 = file/ 全体、generic_process_runner 1.2.1 = 起動する exe のみ、起動前に印を外す。残った場合は Show-Warning で続行。テスト tests/modules/app_config/MarkOfTheWeb.tests.ps1 を追加。\n\nテスト: 別セッション（NeCu 側）で実施し、通過（2026-12-24 ユーザー報告）。main へ反映。\n\n実装時点の未確認事項: 署名あり exe / msi / FAT・exFAT 媒体は未確認。",
+      "status": "完了",
       "createdAt": "2026-12-24T11:43:37+09:00",
-      "updatedAt": "2026-12-24T11:43:37+09:00"
+      "updatedAt": "2026-12-24T13:17:50+09:00"
     }
   ]
 }
