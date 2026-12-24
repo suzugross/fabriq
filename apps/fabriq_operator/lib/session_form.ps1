@@ -11,9 +11,10 @@
 # Host selection rules (no UI; pinned by tests/operator/SessionHostSelect.tests.ps1)
 # ========================================
 # A target host is selected only by explicit input (TM t-0113): the host
-# auto-detected for this PC, or search text that narrows the host list to
-# exactly one row. There is no default row - a pre-highlighted first row
-# let the operator start kitting on a host nobody chose.
+# auto-detected for this PC, or search text that equals exactly one
+# NewPCName or narrows the host list to exactly one row. There is no
+# default row - a pre-highlighted first row let the operator start kitting
+# on a host nobody chose.
 # The search text matches the END of NewPCName ("0002" -> PC2026010002),
 # so a fragment never hits the middle of an unrelated name (e.g. "0105"
 # inside PC2026010510 when PC2026010105 is missing from the list).
@@ -63,9 +64,12 @@ function Resolve-SessionHostSelection {
     # The host the session form treats as selected, or $null (Start Session
     # stays blocked). Empty search text falls back to the auto-detected host
     # ($AutoHost, may be $null). Non-empty search text always governs, even
-    # over the auto-detected host: it selects a host only when exactly one
-    # NewPCName ends with it AND it is at least $MinLength characters or the
-    # whole NewPCName (so short names stay selectable).
+    # over the auto-detected host. It selects a host when
+    #   1. exactly one NewPCName equals it (any length), even if longer names
+    #      also end with it ("PC-001" next to "TKY-PC-001"), or else
+    #   2. exactly one NewPCName ends with it AND it is at least $MinLength
+    #      characters.
+    # Duplicate rows of the same NewPCName are never selected.
     param(
         [array]$HostList,
         [string]$SearchText,
@@ -76,12 +80,17 @@ function Resolve-SessionHostSelection {
     if (-not $needle) { return $AutoHost }
 
     $candidates = @(Get-SessionHostCandidates -HostList $HostList -SearchText $needle)
-    if ($candidates.Count -ne 1) { return $null }
 
-    $only = $candidates[0]
-    $isFullName = "$($only.NewPCName)".Equals($needle, [System.StringComparison]::OrdinalIgnoreCase)
-    if ($needle.Length -lt $MinLength -and -not $isFullName) { return $null }
-    return $only
+    # A full name cannot be narrowed further by typing, so it wins over
+    # longer names that merely end with it.
+    $exact = @($candidates | Where-Object {
+        "$($_.NewPCName)".Equals($needle, [System.StringComparison]::OrdinalIgnoreCase)
+    })
+    if ($exact.Count -eq 1) { return $exact[0] }
+
+    if ($candidates.Count -ne 1) { return $null }
+    if ($needle.Length -lt $MinLength) { return $null }
+    return $candidates[0]
 }
 
 function Show-SessionSetupForm {
@@ -173,8 +182,9 @@ function Show-SessionSetupForm {
     # ----------------------------------------
     # PC name input = the host selection input (TM t-0113).
     # The operator types the END of the target's PC name (e.g. the last
-    # 4 digits) until exactly one host remains; the grid lists the rows
-    # still matching. Rules: Resolve-SessionHostSelection (top of file).
+    # 4 digits) until exactly one host remains, or the full PC name; the
+    # grid lists the rows still matching.
+    # Rules: Resolve-SessionHostSelection (top of file).
     # ----------------------------------------
     $minHostInput = 4
 
@@ -301,6 +311,12 @@ function Show-SessionSetupForm {
             $hostStatusLabel.ForeColor = $hostOkColor
             if (-not $needle) {
                 $hostStatusLabel.Text = "* Auto-detected: $CurrentPCName (matches current PC)"
+            }
+            elseif ($candidateCount -gt 1) {
+                # Selected by its full name while longer names still match
+                $others = $candidateCount - 1
+                $othersText = if ($others -eq 1) { "1 other PC name also ends" } else { "$others other PC names also end" }
+                $hostStatusLabel.Text = "* Exact match - $othersText with '$needle'."
             }
             else {
                 $hostStatusLabel.Text = "* Narrowed to one host"
@@ -473,7 +489,7 @@ function Show-SessionSetupForm {
         }
 
         # Resolve host: only an explicitly selected host may start a session
-        # (auto-detected, or the PC name input narrowed to exactly one).
+        # (auto-detected, or resolved from the PC name input).
         # Fail-closed unless the highlighted row IS that host (Row.Tag,
         # stable across sort and filter states), so what the operator sees
         # is what gets applied.
