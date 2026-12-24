@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "fabriq",
-  "updatedAt": "2026-12-24T13:42:15+09:00",
+  "updatedAt": "2026-12-24T14:37:44+09:00",
   "tasks": [
     {
       "id": "t-0001",
@@ -1060,37 +1060,46 @@
       "id": "t-0119",
       "title": "Launcher: 初めてサインインするユーザーで、再起動のあと fabriq が立ち上がらない",
       "content": "NeCu からの依頼 (2026-12-24、テスト用 VM・Windows 11 26H2)。RunOnce の Fabriq.exe が起動した conhost.exe が、初回サインイン直後だけ約 0.1 秒で 0x80070003 で終わり、powershell.exe が起動しない。エラー表示もなく自動再開が止まる。",
-      "claudeNote": "調査 (開発機): conhost.exe は起動に失敗しても終了コード 0 を返すことが多く、終了コードだけでは見分けられない。\n実装: ConhostStarter.cs（両ランチャー共通）。スクリプト先頭の合図 (FABRIQ_LAUNCH_SIGNAL の名前付きイベント) を待ち、合図の前に終わったら 0.5 秒後にやり直す。30 秒で打ち切りエラー表示。合図がなくても 5 秒動いていれば成功。Fabriq.exe / Fabriq_IOS.exe を再ビルド。\n確認 (開発機): 実物の exe と代役スクリプトで、二重起動なし・合図ありは約 0.3 秒で終了。Defender のファイル検査は両方とも検出なし。\n残: 初回サインインでの再開 (NeCu 側の VM)、共有経由の配布で Defender に消されないか (t-0060)。",
-      "status": "レビュー待ち",
+      "claudeNote": "調査 (開発機): conhost.exe は起動に失敗しても終了コード 0 を返すことが多く、終了コードだけでは見分けられない。\n実装: ConhostStarter.cs（両ランチャー共通）。スクリプト先頭の合図 (FABRIQ_LAUNCH_SIGNAL の名前付きイベント) を待ち、合図の前に終わったら 0.5 秒後にやり直す。30 秒で打ち切りエラー表示。合図がなくても 5 秒動いていれば成功。Fabriq.exe / Fabriq_IOS.exe を再ビルド。\n確認 (開発機): 実物の exe と代役スクリプトで、二重起動なし・合図ありは約 0.3 秒で終了。Defender のファイル検査は両方とも検出なし。\n残: 初回サインインでの再開 (NeCu 側の VM)、共有経由の配布で Defender に消されないか (t-0060)。\nVM 確認 (2026-12-24、88de48f、ビルド 26300.10251): 初回サインイン 4/4、2 回目以降 3/3 で再開。二重起動なし。conhost.exe の失敗 (0x80070003) は初回で最長 0.9 秒、2 回目以降で最長 7.4 秒 (12 回)。30 秒の打ち切りは短くしない。Defender の検出なし (共有は同じ VM の中。別のサーバーからの配布は未確認、t-0060)。",
+      "status": "完了",
       "createdAt": "2026-12-24T13:32:15+09:00",
-      "updatedAt": "2026-12-24T13:32:15+09:00"
+      "updatedAt": "2026-12-24T14:37:44+09:00"
     },
     {
       "id": "t-0120",
       "title": "log_uploader / credential_config: パスワードに \" があると誤った値が渡る",
       "content": "NeCu からの依頼 (2026-12-24)。net use の引数で \" が崩れ、log_uploader の認証が失敗する (ExitCode=2)。credential_config も同じ渡し方で、誤ったパスワードを登録して成功と表示する (追加で対応、ユーザー承認)。",
-      "claudeNote": "実装: 引数を規則どおりに囲むローカル関数を両モジュールに追加 (log_uploader 1.1.2 / credential_config 0.1.1)。依頼文の置換だけでは、\" と空白の両方がある値と、空白を含み末尾が \\ の値が崩れるため、全体を囲んで ProcessStartInfo で渡す。\n確認: 代役の net.exe / cmdkey.exe に 12 種の値がそのまま届くことをテスト。修正前のモジュールでは 8 種が失敗。\n残: 本物の共有での認証 (正しい値・間違った値)、cmdkey で登録した値での接続。robocopy_config の標準入力方式は未変更で、実際の画面からの確認が必要 (日本語のパスワードは PS 5.1 の既定で ? に化ける)。",
+      "claudeNote": "実装: 引数を規則どおりに囲むローカル関数を両モジュールに追加 (log_uploader 1.1.2 / credential_config 0.1.1)。依頼文の置換だけでは、\" と空白の両方がある値と、空白を含み末尾が \\ の値が崩れるため、全体を囲んで ProcessStartInfo で渡す。\n確認: 代役の net.exe / cmdkey.exe に 12 種の値がそのまま届くことをテスト。修正前のモジュールでは 8 種が失敗。\n残: 本物の共有での認証 (正しい値・間違った値)、cmdkey で登録した値での接続。robocopy_config の標準入力方式は未変更で、実際の画面からの確認が必要 (日本語のパスワードは PS 5.1 の既定で ? に化ける)。\nVM 確認 (88de48f): log_uploader は 8 通りすべて成功、誤ったパスワードは ExitCode=2、漏えい 0 件。credential_config 0.1.1 は失敗: 引数を丸ごと囲むと cmdkey.exe が何もせずに 0 を返し、普通のパスワードも登録されない。代役の cmdkey.exe でしか確かめていなかったのが見逃しの原因。\n再修正: CredWrite に変更し、1 行ごとに読み戻して確認 (credential_config 0.1.2)。テストは本物の資格情報マネージャーに使い捨ての名前で登録する形に変更し、0.1.1 で失敗することを確認済み。\n残: VM で、登録した資格情報を使って別のサーバーの共有を開けるか。",
       "status": "レビュー待ち",
       "createdAt": "2026-12-24T13:32:15+09:00",
-      "updatedAt": "2026-12-24T13:32:15+09:00"
+      "updatedAt": "2026-12-24T14:37:44+09:00"
     },
     {
       "id": "t-0121",
       "title": "Register-FabriqRunOnce: 印の付いた Fabriq.exe が再起動後に警告の窓で止まる",
       "content": "NeCu からの依頼 (2026-12-24)。t-0118 と同じ原因の RunOnce 側。登録する前に Fabriq.exe の Mark of the Web を外す。",
-      "claudeNote": "実装: Register-FabriqRunOnce に加え、自前で RunOnce に登録している restart_config (1.0.1) と fabriq_ios の reload でも外す。外せないときは警告を出して登録を続ける。\n確認: 印あり・読み取り専用で外せない場合をテストに追加。\n残: 印の付いた Fabriq.exe から始めて再起動し、窓が出ないことの実機確認。",
-      "status": "レビュー待ち",
+      "claudeNote": "実装: Register-FabriqRunOnce に加え、自前で RunOnce に登録している restart_config (1.0.1) と fabriq_ios の reload でも外す。外せないときは警告を出して登録を続ける。\n確認: 印あり・読み取り専用で外せない場合をテストに追加。\n残: 印の付いた Fabriq.exe から始めて再起動し、窓が出ないことの実機確認。\nVM 確認 (88de48f): __RESTART__ と restart_config の両方で、登録時に印が外れ、再起動のあと警告の窓は出なかった。",
+      "status": "完了",
       "createdAt": "2026-12-24T13:32:15+09:00",
-      "updatedAt": "2026-12-24T13:32:15+09:00"
+      "updatedAt": "2026-12-24T14:37:44+09:00"
     },
     {
       "id": "t-0122",
       "title": "英語版 Windows で 8 本のスクリプトが構文エラーになる（CI の失敗の原因）",
       "content": "2026-12-24 の main 統合以降、CI の Tests が 22 件失敗。directory_cleaner.ps1 が英語版 Windows（1252）で構文エラーになり、ModuleDataPaths.Static のテストが丸ごと失敗する。",
-      "claudeNote": "原因: BOM のない UTF-8 ファイルの文字列にある — (E2 80 94) の最後のバイトが 1252 で閉じ引用符になる。同じ状態は 8 本（directory_cleaner / display_config / dpi_config / file_delete / profile_delete / spi_config / bloatware_exporter / easyprofile）。\n修正: 8 本に UTF-8 BOM を付与（コードは不変）。モジュール 6 本は PATCH 昇格。\n再発防止: tests/dev/ScriptEncoding.Static.tests.ps1（全 .ps1 を 1252 と 932 で構文解析）。修正前の 8 本を検出することを確認済み。",
-      "status": "レビュー待ち",
+      "claudeNote": "原因: BOM のない UTF-8 ファイルの文字列にある — (E2 80 94) の最後のバイトが 1252 で閉じ引用符になる。同じ状態は 8 本（directory_cleaner / display_config / dpi_config / file_delete / profile_delete / spi_config / bloatware_exporter / easyprofile）。\n修正: 8 本に UTF-8 BOM を付与（コードは不変）。モジュール 6 本は PATCH 昇格。\n再発防止: tests/dev/ScriptEncoding.Static.tests.ps1（全 .ps1 を 1252 と 932 で構文解析）。修正前の 8 本を検出することを確認済み。\n英語版の CI で確認: main の 88de48f で 848 件成功、失敗 0。",
+      "status": "完了",
       "createdAt": "2026-12-24T13:42:15+09:00",
-      "updatedAt": "2026-12-24T13:42:15+09:00"
+      "updatedAt": "2026-12-24T14:37:44+09:00"
+    },
+    {
+      "id": "t-0123",
+      "title": "robocopy_config: AuthUser / AuthPass が正しくても共有の認証に失敗する",
+      "content": "NeCu の VM 確認 (2026-12-24、88de48f) で判明。fabriq の画面から実行しても、英数字だけのパスワードでエラー 1326 になる。同じユーザーとパスワードで log_uploader からはつながる。",
+      "claudeNote": "原因: v1.0.1 (2026-05-10) で入れた、net use に標準入力でパスワードを渡す方式が通っていない。\n実装: WNetAddConnection2 で接続する (robocopy_config 1.1.1)。log_uploader と同じ引数方式にしなかったのは、監査ログ (4688) にパスワードを残さないという v1.0.1 の目的を保つため。\n確認 (開発機): 架空のユーザーで本物の API を呼び、失敗が正しく返ること。受け渡し・切断・集計は代役で確認。\n残: VM で、正しいパスワードの接続とコピー、終了後の切断。",
+      "status": "レビュー待ち",
+      "createdAt": "2026-12-24T14:37:44+09:00",
+      "updatedAt": "2026-12-24T14:37:44+09:00"
     }
   ]
 }

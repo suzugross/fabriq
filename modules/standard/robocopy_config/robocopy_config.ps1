@@ -22,6 +22,58 @@ Write-Host ""
 
 
 # ========================================
+# Helper Functions
+# ========================================
+
+# Loads the API that connects to a share. Throws when it cannot be compiled.
+# The API is used instead of "net use" because net.exe takes the password
+# either as an argument, where process-creation auditing (Event 4688) records
+# it, or from its prompt, which does not work with piped input. The API never
+# prompts, and "net use /delete" removes the connection.
+function Initialize-NetworkApi {
+    if (([System.Management.Automation.PSTypeName]'FabriqRobocopy.Network').Type) { return }
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace FabriqRobocopy
+{
+    public static class Network
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct NETRESOURCE
+        {
+            public int Scope;
+            public int Type;
+            public int DisplayType;
+            public int Usage;
+            public string LocalName;
+            public string RemoteName;
+            public string Comment;
+            public string Provider;
+        }
+
+        [DllImport("mpr.dll", EntryPoint = "WNetAddConnection2W", CharSet = CharSet.Unicode)]
+        private static extern int WNetAddConnection2(ref NETRESOURCE resource, string password, string user, int flags);
+
+        private const int ResourceTypeDisk = 1;
+        private const int ConnectTemporary = 4;
+
+        // Connects without a drive letter. Returns 0 or the Win32 error code.
+        public static int Connect(string share, string user, string password)
+        {
+            NETRESOURCE resource = new NETRESOURCE();
+            resource.Type = ResourceTypeDisk;
+            resource.RemoteName = share;
+            return WNetAddConnection2(ref resource, password, user, ConnectTemporary);
+        }
+    }
+}
+'@
+}
+
+
+# ========================================
 # Step 1: CSV reading
 # ========================================
 $csvPath = Join-Path $PSScriptRoot "robocopy_list.csv"
@@ -136,7 +188,7 @@ foreach ($item in $enabledItems) {
     }
 
     # ----------------------------------------
-    # UNC authentication: establish net use sessions
+    # UNC authentication: connect to the shares
     # ----------------------------------------
     $connectedShares = @()
     $authFailed = $false
@@ -155,26 +207,25 @@ foreach ($item in $enabledItems) {
             }
         }
 
-        # Establish net use connections
+        # Connect
         foreach ($share in $uncShares) {
             Show-Info "Authenticating: $share (User: $($item.AuthUser))"
 
-            # Pass AuthPass via stdin pipe instead of as a positional
-            # argument. net.exe with /user: but no password argument enters
-            # prompt mode and reads the password from stdin (one line).
-            # This keeps the password out of:
-            #   - Win32_Process.CommandLine (live snapshot, AV/EDR/sysmon)
-            #   - Windows Security Log Event ID 4688 (Audit Process Creation
-            #     with IncludeCommandLine enabled, common in B2G sites)
-            #   - PowerShell Module Logging native command argument capture
-            $netOutput = "$($item.AuthPass)" | & net use $share /user:"$($item.AuthUser)" 2>&1
-            $netExitCode = $LASTEXITCODE
-
-            if ($netExitCode -ne 0) {
-                Show-Error "net use failed (ExitCode=$netExitCode): $share"
-                foreach ($line in $netOutput) {
-                    Write-Host "  $line" -ForegroundColor DarkGray
+            try {
+                # Called directly: an argument of a PowerShell function could
+                # be written to the PowerShell event log
+                Initialize-NetworkApi
+                $connectError = [FabriqRobocopy.Network]::Connect($share, $item.AuthUser, $item.AuthPass)
+                if ($connectError -ne 0) {
+                    Show-Error "Connection failed (error ${connectError}): $share"
+                    Write-Host "  $((New-Object System.ComponentModel.Win32Exception $connectError).Message)" -ForegroundColor DarkGray
+                    $authFailed = $true
+                    break
                 }
+            }
+            catch {
+                # Without $_: no exception text can bring the password to the log
+                Show-Error "Connection failed (API not available): $share"
                 $authFailed = $true
                 break
             }
@@ -204,8 +255,8 @@ foreach ($item in $enabledItems) {
     # wiped; (b) the destination is a protected local root (e.g. C:\Windows).
     # These checks run unconditionally (outside the confirmation gate) so
     # they also hold under AutoPilot auto-Y. Source enumeration happens AFTER
-    # net use so authenticated UNC sources can be read. The guard runs before
-    # the try/finally, so net use sessions are cleaned up inline on block.
+    # connecting, so authenticated UNC sources can be read. The guard runs before
+    # the try/finally, so connections are removed inline on block.
     if ($item.Mirror -eq "1") {
         # (a) Empty-source guard. Select -First 1 short-circuits huge trees.
         $srcHasContent = $null -ne (Get-ChildItem -LiteralPath $item.Source -Force -ErrorAction SilentlyContinue | Select-Object -First 1)

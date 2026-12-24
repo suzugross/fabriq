@@ -196,9 +196,9 @@ OS layer に展開され、以下のログ機構に記録されます:
   - windows_license_config: SoftwareLicensingService CIM 経由で実装、
     ProductKey は CIM パラメータとして渡るため Win32_Process.CommandLine
     に現れない（Windows License は安定 WMI provider あり）
-  - robocopy_config (v1.0.1+): UNC AuthPass を stdin pipe 経由で net.exe
-    に渡すことで Win32_Process.CommandLine 露出を回避（v1.0.0 では
-    暴露していた、kernel 3.2.5 期に修正）
+  - robocopy_config (v1.1.1+): UNC AuthPass を Windows の API
+    （WNetAddConnection2）に直接渡すことで Win32_Process.CommandLine
+    露出を回避
   - office_license_config: OSPP.vbs の制約により上記対策が適用不可
 
 詳細は `project_crypto_security_review.md` メモリの A3 T1-B office

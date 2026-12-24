@@ -48,20 +48,32 @@
   tests/dev/ScriptEncoding.Static.tests.ps1 を追加。
 - dev/launcher (Fabriq.exe v2.1.0 → v2.1.1, Fabriq_IOS.exe v0.1.0 → v0.1.1、両方とも再ビルド), kernel/main.ps1,
   apps/fabriq_ios (v0.7.2 → v0.7.3 / PATCH): **初めてサインインするユーザーで、再起動のあと fabriq が立ち上がらない問題**
-  （TM t-0119）。初回サインインの直後は conhost.exe が powershell.exe を起動しないまま約 0.1 秒で終わることがあり、
+  （TM t-0119）。サインインの直後は conhost.exe が powershell.exe を起動しないまま約 0.1 秒で終わることがあり、
   Launcher は結果を見ずに終わっていたため、1 回きりの RunOnce が無言で失われていた。Launcher は、スクリプトが
   動き始めるまで conhost.exe を 0.5 秒おきにやり直す（合計 30 秒で打ち切り、終了コードをエラー画面に出す）。
   - 動き始めたかは終了コードではなく、スクリプトの先頭から送る合図（環境変数 `FABRIQ_LAUNCH_SIGNAL` が指す
     名前付きイベント）で判断する。conhost.exe は起動に失敗しても 0 を返すことがあるため。合図のあとは、
     スクリプトがすぐ `exit 1` で終わってもやり直さない（二重に起動しない）。
+  - テスト用 VM では 7 回のサインインすべてで再開した。conhost.exe の失敗は 2 回目以降のサインインでも起き、
+    最長 7.4 秒（12 回）続いたため、打ち切りの 30 秒は短くしない。
   - 合図がなくても 5 秒動いていれば起動したとみなす（古い main.ps1 との組み合わせ、遅い PC）。
   - 共通処理は dev/launcher/ConhostStarter.cs。テスト tests/launcher/ConhostStarter.tests.ps1 を追加。
-- modules/extended/log_uploader (v1.1.1 → v1.1.2 / PATCH), modules/standard/credential_config (v0.1.0 → v0.1.1 / PATCH):
-  **パスワードに `"` があると、変わった値が net.exe / cmdkey.exe に渡る問題**（TM t-0120）。Windows PowerShell 5.1 の
-  引数の渡し方によるもので、空白を含み末尾が `\` の値でも起きる。log_uploader は認証に失敗し、credential_config は
-  誤ったパスワードを登録したまま成功と表示していた。引数を規則どおりに囲んで渡すローカル関数
-  `ConvertTo-NativeArgument` / `Invoke-NativeQuiet` を両モジュールに追加した。コマンドの出力は表示しない。
-  成否の判定（終了コード）は不変。log_uploader の標準入力は閉じて渡すため、入力待ちで止まらない。
+- modules/standard/credential_config (v0.1.0 → v0.1.2 / PATCH): **登録できていないのに成功と表示する問題と、`"` や空白を
+  含むパスワードを登録できない問題**（TM t-0120）。v0.1.0 は `"` を含む値を誤った値で登録していた。**v0.1.1 は普通の
+  パスワードも登録できないため使わないこと**（引数を丸ごと囲むと、cmdkey.exe は何もせずに終了コード 0 を返す）。
+  cmdkey.exe をやめ、CredWrite で登録する。1 行ごとに CredRead で読み戻し、確認できた行だけを成功と数える
+  （Domain は Windows がパスワードを返さないため、有無とユーザー名まで）。パスワードが引数に出ないので、
+  プロセス作成の監査にも残らない。CSV の列、保存の種類、上書きの動作、`-Verified`（`$null`）は不変。
+  テスト tests/modules/credential_config/VaultWrite.tests.ps1 を追加（使い捨ての名前で実際に登録し、読み戻して消す）。
+- modules/standard/robocopy_config (v1.1.0 → v1.1.1 / PATCH): **AuthUser / AuthPass が正しくても共有の認証に失敗する問題**
+  （TM t-0123）。v1.0.1 から net use に標準入力でパスワードを渡していたが、VM の画面から実行しても
+  エラー 1326 になっていた。WNetAddConnection2 での接続に変えた。パスワードが引数に出ない点は変わらず、
+  `"` や日本語も使える。失敗時の表示は「Connection failed (error 番号)」と Windows の説明になる。失敗した行を
+  飛ばす動作、切断、集計は不変。テスト tests/modules/robocopy_config/ShareAuthentication.tests.ps1 を追加。
+- modules/extended/log_uploader (v1.1.1 → v1.1.2 / PATCH): **パスワードに `"` があると、変わった値が net.exe に渡り
+  認証に失敗する問題**（TM t-0120）。Windows PowerShell 5.1 の引数の渡し方によるもので、空白を含み末尾が `\` の値でも
+  起きる。引数を規則どおりに囲んで渡すローカル関数 `ConvertTo-NativeArgument` / `Invoke-NativeQuiet` を追加した。
+  net.exe の出力は表示しない。成否の判定（終了コード）は不変。標準入力は閉じて渡すため、入力待ちで止まらない。
   テスト tests/modules/log_uploader/PasswordArgument.tests.ps1 を追加。
 - kernel/common.ps1 (`Register-FabriqRunOnce`), modules/standard/restart_config (v1.0.0 → v1.0.1 / PATCH),
   apps/fabriq_ios (v0.7.3、`reload`): **「インターネットから」の印（Mark of the Web）が付いた Fabriq.exe が、再起動のあと

@@ -1,15 +1,15 @@
 # ========================================
-# Pester v5 tests: a password must reach net.exe / cmdkey.exe unchanged
+# Pester v5 tests: a password must reach net.exe unchanged
 # ========================================
-# Targets  : modules/extended/log_uploader/log_uploader.ps1
-#            modules/standard/credential_config/credential_config.ps1
+# Target   : modules/extended/log_uploader/log_uploader.ps1
 # Run      : powershell.exe -File ./dev/run_tests.ps1
 #
 # Windows PowerShell 5.1 breaks a native argument that holds a double quote,
-# or a space together with a trailing backslash. Each module script runs once
+# or a space together with a trailing backslash. The module script runs once
 # in a child powershell.exe with kernel stubs. PATH puts a stand-in net.exe
-# and cmdkey.exe first; they only write down the arguments they received, so
-# no share is contacted and no credential is stored.
+# first; it only writes down the arguments it received, so no share is
+# contacted. That says nothing about how another program reads the same
+# command line (cmdkey.exe ignores such arguments).
 # ========================================
 
 BeforeDiscovery {
@@ -53,31 +53,12 @@ public class FabriqArgRecorder {
     }
 }
 '@
-    Copy-Item -LiteralPath $recorder -Destination (Join-Path $script:Bin 'cmdkey.exe')
-
-    $script:Harness = Join-Path $script:Work 'harness.ps1'
-    Set-Content -LiteralPath $script:Harness -Encoding Ascii -Value @'
-param([string]$ModuleScript, [string]$Csv, [string]$Bin)
-$env:PATH = "$Bin;$env:PATH"
-Set-Location (Split-Path $Bin -Parent)
-function Show-Info    { param($Message) Write-Host "[INFO] $Message" }
-function Show-Success { param($Message) Write-Host "[SUCCESS] $Message" }
-function Show-Warning { param($Message) Write-Host "[WARNING] $Message" }
-function Show-Error   { param($Message) Write-Host "[ERROR] $Message" }
-function Show-Skip    { param($Message) Write-Host "[SKIP] $Message" }
-function Show-Separator { }
-function Import-ModuleCsv { param($Path, $RequiredColumns) return @(Import-Csv -LiteralPath $Csv -Encoding UTF8) }
-function Confirm-ModuleExecution { param($Message) return $null }
-function New-ModuleResult { param($Status, $Message, $Details) return "RESULT $Status $Message / $($Details -join ' / ')" }
-function New-BatchResult { param($Success, $Skip, $Fail, $Title, $Message) return "RESULT Success=$Success Skip=$Skip Fail=$Fail" }
-& $ModuleScript | Out-Host
-'@
 
     function Invoke-Module {
         param([string]$ModulePath, [object[]]$Rows, [string]$Tool)
         $csv = Join-Path $script:Work "$Tool.csv"
         $Rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
-        $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:Harness `
+        $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\..\..\_helpers\module_stub_harness.ps1" `
             -ModuleScript (Join-Path $script:RepoRoot $ModulePath) -Csv $csv -Bin $script:Bin 2>&1 | Out-String
         $calls = @(Get-Content -LiteralPath (Join-Path $script:Bin "$Tool.log") -Encoding UTF8 |
             ForEach-Object { , ($_ -split [char]0x1F) })
@@ -94,11 +75,6 @@ function New-BatchResult { param($Success, $Skip, $Fail, $Title, $Message) retur
     })
     $uploadRows += [PSCustomObject]@{ Path = '\\localhost\fabriq_no_such_share\x'; Type = 'UNC'; Enabled = '1'; AuthUser = 'good'; AuthPass = 'Plain123'; Description = 'good' }
     $script:Upload = Invoke-Module -ModulePath 'modules\extended\log_uploader\log_uploader.ps1' -Rows $uploadRows -Tool 'net.exe'
-
-    $credRows = @($script:Passwords | ForEach-Object {
-        [PSCustomObject]@{ Enabled = '1'; CredType = 'Domain'; TargetName = 'srv'; UserName = 'good'; Password = $_; Description = 'cred' }
-    })
-    $script:Cred = Invoke-Module -ModulePath 'modules\standard\credential_config\credential_config.ps1' -Rows $credRows -Tool 'cmdkey.exe'
 }
 
 Describe 'log_uploader: password given to net.exe' {
@@ -123,20 +99,5 @@ Describe 'log_uploader: password given to net.exe' {
         $script:Upload.Output | Should -Not -Match 'LEAK'
         $script:Passwords.Count | Should -Be 12
         foreach ($p in $script:Passwords) { $script:Upload.Output.Contains($p) | Should -BeFalse }
-    }
-}
-
-Describe 'credential_config: password given to cmdkey.exe' {
-
-    It 'arrives unchanged: <Name>' -ForEach $script:Cases {
-        $wanted = '/add:srv', '/user:good', "/pass:$Password"
-        ($script:Cred.Calls[$Index] -join '<>') | Should -BeExactly ($wanted -join '<>')
-    }
-
-    It 'registers every row and shows neither the tool output nor a password' {
-        $script:Cred.Output | Should -Match 'Success=12 Skip=0 Fail=0'
-        $script:Cred.Output | Should -Not -Match 'LEAK'
-        $script:Passwords.Count | Should -Be 12
-        foreach ($p in $script:Passwords) { $script:Cred.Output.Contains($p) | Should -BeFalse }
     }
 }

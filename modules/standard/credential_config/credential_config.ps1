@@ -2,11 +2,11 @@
 # Credential Manager Config
 # ========================================
 # Registers credentials into the CURRENT USER's Windows Credential
-# Manager (vault) via native cmdkey.exe, driven by credential_list.csv.
+# Manager (vault) with the CredWrite API, driven by credential_list.csv.
 # Supports Generic, Domain Password, and RDP (TERMSRV/) credential types.
 #
 # [SCOPE - read before use]
-# cmdkey writes ONLY to the vault of the account that RUNS this module
+# CredWrite writes ONLY to the vault of the account that RUNS this module
 # (the kitting account). The credentials do NOT appear for any other user
 # who logs in later, because each vault is DPAPI-encrypted per user. This
 # module is for kitting-session credential staging, NOT for provisioning
@@ -16,15 +16,15 @@
 # - No admin rights are required (writes the current user's own vault).
 # - Running as SYSTEM (S-1-5-18) is rejected: SYSTEM has no interactive
 #   user vault, so the write would be useless.
-# - The password is passed to cmdkey on its command line, so it is visible
-#   to process-creation auditing (Event 4688 / Sysmon EID 1). This is an
-#   exposure the registry-based autologon module does NOT have. See
-#   Guide.txt before using on audited fleets.
-# - Post-Apply Verification is intentionally NOT implemented: cmdkey cannot
-#   read back a stored password (cmdkey /list shows target + user but never
-#   the password), so presence in the vault is no proof the password is
-#   correct. Asserting -Verified here would be a false PASS, so -Verified is
-#   left $null (this module is on the verification-exclusion list).
+# - cmdkey.exe is not used: it returns exit 0 for arguments it ignored, it
+#   cannot take a password that holds a double quote, and it shows the
+#   password on its command line (Event 4688 / Sysmon EID 1).
+# - Every entry is read back after the write. A row counts as a success only
+#   when the entry exists with the expected user name and, for Generic / RDP,
+#   the expected password.
+# - Post-Apply Verification (-Verified) stays $null: Windows never returns
+#   the password of a Domain entry, so a PASS would claim more than was
+#   checked (this module is on the verification-exclusion list).
 # ========================================
 
 Write-Host ""
@@ -37,6 +37,10 @@ Write-Host ""
 # Helper Functions
 # ========================================
 
+# CRED_TYPE_GENERIC / CRED_TYPE_DOMAIN_PASSWORD
+$VAULT_TYPE_GENERIC = 1
+$VAULT_TYPE_DOMAIN  = 2
+
 function Get-MaskedSecret {
     param([string]$Value)
     if ([string]::IsNullOrEmpty($Value)) { return "**" }
@@ -46,50 +50,128 @@ function Get-MaskedSecret {
     return "**"
 }
 
-# Windows PowerShell 5.1 breaks a native argument that holds a double quote,
-# or that holds a space and ends with a backslash, and the password then
-# arrives changed. Build the command line here with the standard quoting rules
-# and return only the exit code: the output is dropped, so nothing secret
-# can reach the console or the transcript.
-function ConvertTo-NativeArgument {
-    param([string]$Value)
-    $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
-    return '"' + $escaped + '"'
+# Loads the vault API. Throws when the type cannot be compiled.
+function Initialize-VaultApi {
+    if (([System.Management.Automation.PSTypeName]'FabriqCredential.Vault').Type) { return }
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace FabriqCredential
+{
+    public static class Vault
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct CREDENTIAL
+        {
+            public int Flags;
+            public int Type;
+            public string TargetName;
+            public string Comment;
+            public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+            public int CredentialBlobSize;
+            public IntPtr CredentialBlob;
+            public int Persist;
+            public int AttributeCount;
+            public IntPtr Attributes;
+            public string TargetAlias;
+            public string UserName;
+        }
+
+        [DllImport("advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CredWrite(ref CREDENTIAL credential, int flags);
+
+        [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
+
+        [DllImport("advapi32.dll")]
+        private static extern void CredFree(IntPtr credential);
+
+        // CRED_PERSIST_ENTERPRISE, the same as cmdkey.exe
+        private const int Persist = 3;
+
+        // Returns 0 or the Win32 error code. An existing entry is overwritten.
+        public static int Write(string target, int type, string user, string password)
+        {
+            IntPtr blob = Marshal.StringToHGlobalUni(password);
+            try
+            {
+                CREDENTIAL credential = new CREDENTIAL();
+                credential.Type = type;
+                credential.TargetName = target;
+                credential.UserName = user;
+                credential.CredentialBlob = blob;
+                credential.CredentialBlobSize = password.Length * 2;
+                credential.Persist = Persist;
+                return CredWrite(ref credential, 0) ? 0 : Marshal.GetLastWin32Error();
+            }
+            finally
+            {
+                Marshal.ZeroFreeGlobalAllocUnicode(blob);
+            }
+        }
+
+        // Returns 0 or the Win32 error code. The password is null when Windows
+        // does not return it, which is always the case for a Domain entry.
+        public static int Read(string target, int type, out string user, out string password)
+        {
+            user = null;
+            password = null;
+            IntPtr pointer;
+            if (!CredRead(target, type, 0, out pointer)) { return Marshal.GetLastWin32Error(); }
+            try
+            {
+                CREDENTIAL credential = (CREDENTIAL)Marshal.PtrToStructure(pointer, typeof(CREDENTIAL));
+                user = credential.UserName;
+                if (credential.CredentialBlobSize > 0)
+                {
+                    password = Marshal.PtrToStringUni(credential.CredentialBlob, credential.CredentialBlobSize / 2);
+                }
+                return 0;
+            }
+            finally
+            {
+                CredFree(pointer);
+            }
+        }
+    }
+}
+'@
 }
 
-function Invoke-NativeQuiet {
-    param(
-        [Parameter(Mandatory)][string]$FileName,
-        [Parameter(Mandatory)][string[]]$ArgumentList
-    )
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = (Get-Command $FileName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $psi.Arguments = ($ArgumentList | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
-    $psi.UseShellExecute        = $false
-    $psi.CreateNoWindow         = $true
-    $psi.RedirectStandardInput  = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError  = $true
+function Get-Win32ErrorText {
+    param([int]$Code)
+    return "error ${Code}: " + (New-Object System.ComponentModel.Win32Exception $Code).Message
+}
 
-    $process = [System.Diagnostics.Process]::Start($psi)
-    try {
-        # Closed stdin: a prompt fails at once instead of waiting forever
-        $process.StandardInput.Close()
-        $errorText = $process.StandardError.ReadToEndAsync()
-        $null = $process.StandardOutput.ReadToEnd()
-        $null = $errorText.Result
-        $process.WaitForExit()
-        return $process.ExitCode
+# Writes one credential and reads it back. Returns $null when the entry is
+# really there, otherwise the reason. The reason never holds the password.
+function Register-VaultCredential {
+    param([Parameter(Mandatory)]$Plan)
+
+    $code = [FabriqCredential.Vault]::Write($Plan.EffectiveTarget, $Plan.VaultType, $Plan.User, $Plan.Password)
+    if ($code -ne 0) { return "write failed, $(Get-Win32ErrorText $code)" }
+
+    $storedUser = $null
+    $storedPassword = $null
+    $code = [FabriqCredential.Vault]::Read($Plan.EffectiveTarget, $Plan.VaultType, [ref]$storedUser, [ref]$storedPassword)
+    if ($code -ne 0) { return "not in the vault after the write, $(Get-Win32ErrorText $code)" }
+
+    # [string]::Equals, because -ceq ignores some Unicode characters
+    if (-not [string]::Equals($storedUser, $Plan.User, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return "the vault holds another user name"
     }
-    finally {
-        $process.Dispose()
+    if ($Plan.VaultType -eq $VAULT_TYPE_GENERIC -and
+        -not [string]::Equals($storedPassword, $Plan.Password, [System.StringComparison]::Ordinal)) {
+        return "the vault holds another password"
     }
+    return $null
 }
 
 function Resolve-CredentialPlan {
     # Normalizes one CSV row into an apply plan, or returns an invalid marker
-    # with a human-readable reason. Computes the effective cmdkey target
-    # (TERMSRV/ prefix for RDP) and the cmdkey verb up front.
+    # with a human-readable reason. Computes the effective vault target
+    # (TERMSRV/ prefix for RDP) and the vault type up front.
     param($Item)
 
     $credType    = ("" + $Item.CredType).Trim()
@@ -115,17 +197,17 @@ function Resolve-CredentialPlan {
     switch ($typeKey) {
         "GENERIC" {
             $effectiveTarget = $target
-            $verb = "/generic:$effectiveTarget"
+            $vaultType = $VAULT_TYPE_GENERIC
             $typeLabel = "Generic"
         }
         "DOMAIN" {
             $effectiveTarget = $target
-            $verb = "/add:$effectiveTarget"
+            $vaultType = $VAULT_TYPE_DOMAIN
             $typeLabel = "Domain Password"
         }
         "RDP" {
             $effectiveTarget = if ($target -like "TERMSRV/*") { $target } else { "TERMSRV/$target" }
-            $verb = "/generic:$effectiveTarget"
+            $vaultType = $VAULT_TYPE_GENERIC
             $typeLabel = "RDP (Generic, TERMSRV)"
         }
     }
@@ -141,7 +223,7 @@ function Resolve-CredentialPlan {
         TypeLabel       = $typeLabel
         Target          = $target
         EffectiveTarget = $effectiveTarget
-        Verb            = $verb
+        VaultType       = $vaultType
         User            = $user
         Password        = $password
     }
@@ -173,8 +255,6 @@ if ($enabledItems.Count -eq 0) {
 # ========================================
 # Step 2: Validate rows (fail before any side effect)
 # ========================================
-# cmdkey returns exit 0 even for a malformed/blank target while doing
-# nothing, so the only safe success oracle is "valid args + cmdkey exit 0".
 # Validate the COMPUTED effective target here, not just the raw input, and
 # abort the whole run on any invalid row so a typo never registers silently.
 $plans = @()
@@ -201,7 +281,7 @@ if ($invalid.Count -gt 0) {
 # ========================================
 # Step 2.5: Vault-scope guard (current-user vault)
 # ========================================
-# cmdkey writes to the CURRENT USER vault only. SYSTEM has no interactive
+# CredWrite writes to the CURRENT USER vault only. SYSTEM has no interactive
 # vault, so fail loud there instead of writing a dead vault. For any normal
 # account, state plainly WHOSE vault is being written (operator visibility).
 $currentIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -209,9 +289,18 @@ $currentName = $currentIdentity.Name
 $currentSid  = $currentIdentity.User.Value
 
 if ($currentSid -eq "S-1-5-18") {
-    Show-Error "Running as LocalSystem (SYSTEM). cmdkey cannot populate an interactive user's vault."
+    Show-Error "Running as LocalSystem (SYSTEM). It has no vault that an interactive user could use."
     Write-Host ""
     return (New-ModuleResult -Status "Error" -Message "Cannot register credentials under SYSTEM context")
+}
+
+try {
+    Initialize-VaultApi
+}
+catch {
+    Show-Error "The Credential Manager API could not be loaded: $_"
+    Write-Host ""
+    return (New-ModuleResult -Status "Error" -Message "Credential Manager API could not be loaded")
 }
 
 # ========================================
@@ -249,11 +338,10 @@ Write-Host ""
 # ========================================
 # Step 5: Apply-settings loop
 # ========================================
-# cmdkey /add and /generic silently overwrite an existing target
-# (last-write-wins), so registration is idempotent and we always (re)apply
-# rather than skip - a skip could leave a stale password that cmdkey can
-# never confirm. Success oracle = cmdkey exit code 0 (Step 2 already
-# guaranteed non-blank args).
+# CredWrite silently overwrites an existing target (last-write-wins), so
+# registration is idempotent and we always (re)apply rather than skip: the
+# password of a Domain entry cannot be compared, and a skip could leave a
+# stale one. A row is a success only after the entry was read back.
 $successCount = 0
 $skipCount    = 0
 $failCount    = 0
@@ -264,29 +352,22 @@ foreach ($plan in $plans) {
     $current++
     Write-Host "[$current/$total] $($plan.DisplayName)" -ForegroundColor Cyan
 
-    # Invoke-NativeQuiet quotes each element, so the password arrives as one
-    # unchanged argument. cmdkey output is discarded; we report our own
-    # masked result so the secret never reaches the transcript or an error
-    # message.
-    $cmdkeyArgs = @($plan.Verb, "/user:$($plan.User)", "/pass:$($plan.Password)")
-
     try {
-        $exitCode = Invoke-NativeQuiet -FileName 'cmdkey.exe' -ArgumentList $cmdkeyArgs
+        $problem = Register-VaultCredential -Plan $plan
 
-        if ($exitCode -eq 0) {
+        if ($null -eq $problem) {
             Show-Success "Registered: $($plan.DisplayName) [$($plan.TypeLabel)] -> $($plan.EffectiveTarget) (user $($plan.User))"
             $successCount++
         }
         else {
-            Show-Error "cmdkey failed for $($plan.DisplayName) (exit $exitCode)"
+            Show-Error "Not registered: $($plan.DisplayName) [$($plan.TypeLabel)] -> $($plan.EffectiveTarget) ($problem)"
             $failCount++
         }
     }
     catch {
-        # Deliberately omit $_ here: a native-command error record could echo
-        # the argument list, including the password. Report only non-secret
-        # context (display name, type, effective target).
-        Show-Error "cmdkey invocation error for $($plan.DisplayName) [$($plan.TypeLabel)] -> $($plan.EffectiveTarget)"
+        # Deliberately omit $_ here, so that no exception text can bring the
+        # password to the console or the transcript.
+        Show-Error "Registration error for $($plan.DisplayName) [$($plan.TypeLabel)] -> $($plan.EffectiveTarget)"
         $failCount++
     }
 
@@ -294,13 +375,11 @@ foreach ($plan in $plans) {
 }
 
 # ========================================
-# Step 5.5: Post-Apply Verification - intentionally NOT implemented
+# Step 5.5: Post-Apply Verification - done per row, not reported
 # ========================================
-# cmdkey cannot read back a stored password, and cmdkey /list returns exit 0
-# even for a missing target while always echoing the queried target name. A
-# presence-based check would therefore report PASS for a stale/wrong password
-# (a false PASS), so this module is on the verification-exclusion list and
-# returns -Verified = $null. See Guide.txt.
+# Step 5 already counts a row only after reading it back. -Verified stays
+# $null all the same: Windows never returns the password of a Domain entry,
+# so a PASS would claim more than was checked. See Guide.txt.
 
 # ========================================
 # Step 6: Aggregate and return result
