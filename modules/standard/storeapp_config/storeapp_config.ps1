@@ -6,6 +6,53 @@ Show-Info "Executing Store App removal process..."
 Write-Host ""
 
 # ========================================
+# Helpers
+# ========================================
+# Both queries throw on failure (-ErrorAction Stop): a query that fails must
+# never look like "not installed".
+
+function Get-StoreAppInstalled {
+    # Packages installed for at least one user on this PC. A package that is
+    # only staged belongs to no user and is left out. Bundles are not returned
+    # by default, but Remove-AppxPackage -AllUsers needs them (parent package).
+    param([string]$Name)
+
+    $packages = @(Get-AppxPackage -Name $Name -AllUsers -PackageTypeFilter Main, Bundle -ErrorAction Stop)
+    foreach ($package in $packages) {
+        $entries = @($package.PackageUserInformation | Where-Object { $_ -and "$($_.InstallState)" -ne 'Staged' })
+        if ($entries.Count -eq 0) { continue }
+
+        $users = @(foreach ($entry in $entries) {
+            $id = $entry.UserSecurityId
+            if ($id.Username) { "$($id.Username)" }
+            elseif ($id.Sid) { "$($id.Sid)" }
+            else { 'unknown user' }
+        })
+        [PSCustomObject]@{
+            Name            = $package.Name
+            PackageFullName = $package.PackageFullName
+            IsBundle        = [bool]$package.IsBundle
+            Users           = $users
+        }
+    }
+}
+
+function Get-StoreAppProvisioned {
+    param([string]$Name)
+    Get-AppxProvisionedPackage -Online -ErrorAction Stop | Where-Object { $_.DisplayName -eq $Name }
+}
+
+function Format-StoreAppRemaining {
+    # "MSTeams (user1, user2)"; a wildcard AppName can match several names.
+    param([array]$Packages)
+    $labels = foreach ($group in @($Packages | Group-Object -Property Name)) {
+        $users = @($group.Group | ForEach-Object { $_.Users } | Sort-Object -Unique)
+        "$($group.Name) ($($users -join ', '))"
+    }
+    return (@($labels) -join ', ')
+}
+
+# ========================================
 # Load CSV
 # ========================================
 $csvPath = Join-Path $PSScriptRoot "storeapp_list.csv"
@@ -56,9 +103,8 @@ Write-Host ""
 # ========================================
 # Removal Process
 # ========================================
-$successCount = 0
-$skipCount = 0
-$failCount = 0
+# One record per app. It is counted once, after the verification.
+$outcomes = @()
 
 foreach ($app in $appList) {
     $appName = $app.AppName
@@ -66,51 +112,80 @@ foreach ($app in $appList) {
     Write-Host "[$($app.No)] $($app.Description) ($appName)" -ForegroundColor Cyan
     Write-Host "----------------------------------------" -ForegroundColor White
 
-    $removed = $false
+    $outcome = [PSCustomObject]@{ App = $app; Removed = $false; Failed = $false }
+    $outcomes += $outcome
 
-    # --- Remove AppxPackage (Current User) ---
+    # --- Remove AppxPackage (All Users) ---
     try {
-        $appxPackage = Get-AppxPackage $appName -ErrorAction SilentlyContinue
-        if ($appxPackage) {
-            Remove-AppxPackage $appxPackage -ErrorAction Stop
-            Show-Success "AppxPackage removed"
-            $removed = $true
+        $installed = @(Get-StoreAppInstalled -Name $appName)
+        if ($installed.Count -eq 0) {
+            Show-Info "AppxPackage not installed for any user"
         }
         else {
-            Show-Info "AppxPackage not installed"
+            # Bundles first: that normally removes their main package too.
+            foreach ($isBundle in @($true, $false)) {
+                $targets = @($installed | Where-Object { $_.IsBundle -eq $isBundle })
+                if ($targets.Count -eq 0) { continue }
+
+                foreach ($target in $targets) {
+                    try {
+                        $null = Remove-AppxPackage -Package $target.PackageFullName -AllUsers -ErrorAction Stop
+                    }
+                    catch {
+                        # The next query decides whether the removal worked.
+                        Show-Warning "Remove-AppxPackage reported an error for $($target.PackageFullName): $_"
+                    }
+                }
+                $installed = @(Get-StoreAppInstalled -Name $appName)
+            }
+
+            if ($installed.Count -eq 0) {
+                Show-Success "AppxPackage removed for all users"
+                $outcome.Removed = $true
+            }
         }
     }
     catch {
-        Show-Error "Failed to remove AppxPackage: $_"
-        $failCount++
+        Show-Error "Failed to query AppxPackage: $_"
+        $outcome.Failed = $true
+        Write-Host ""
+        continue
+    }
+
+    if ($installed.Count -gt 0) {
+        # Deprovisioned but still installed for a user is the state that makes
+        # Sysprep fail, so the provisioned package must stay as well.
+        Show-Error "AppxPackage still installed: $(Format-StoreAppRemaining -Packages $installed)"
+        Show-Info "ProvisionedPackage kept"
+        $outcome.Failed = $true
         Write-Host ""
         continue
     }
 
     # --- Remove AppxProvisionedPackage (Provisioned) ---
     try {
-        $provisionedPackage = Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -eq $appName }
-        if ($provisionedPackage) {
-            Remove-AppxProvisionedPackage -Online -PackageName $provisionedPackage.PackageName -ErrorAction Stop
-            Show-Success "ProvisionedPackage removed"
-            $removed = $true
-        }
-        else {
-            Show-Info "ProvisionedPackage not installed"
-        }
+        $provisioned = @(Get-StoreAppProvisioned -Name $appName)
     }
     catch {
-        Show-Error "Failed to remove ProvisionedPackage: $_"
-        $failCount++
+        Show-Error "Failed to query ProvisionedPackage: $_"
+        $outcome.Failed = $true
         Write-Host ""
         continue
     }
 
-    if ($removed) {
-        $successCount++
+    if ($provisioned.Count -eq 0) {
+        Show-Info "ProvisionedPackage not installed"
     }
-    else {
-        $skipCount++
+    foreach ($package in $provisioned) {
+        try {
+            $null = Remove-AppxProvisionedPackage -Online -PackageName $package.PackageName -ErrorAction Stop
+            Show-Success "ProvisionedPackage removed"
+            $outcome.Removed = $true
+        }
+        catch {
+            Show-Error "Failed to remove ProvisionedPackage: $_"
+            $outcome.Failed = $true
+        }
     }
 
     Write-Host ""
@@ -122,33 +197,53 @@ foreach ($app in $appList) {
 Show-Info "Verifying removed apps..."
 Write-Host ""
 
-$verifyPass = 0
-$verifyFail = 0
+$verified = $true
+$remaining = @()
+$unchecked = @()
 
-foreach ($app in $appList) {
-    $appName = $app.AppName
-    $displayName = $app.Description
+foreach ($outcome in $outcomes) {
+    $appName = $outcome.App.AppName
+    $displayName = $outcome.App.Description
 
-    $appxRemains = $null -ne (Get-AppxPackage $appName -ErrorAction SilentlyContinue)
-    $provRemains = $null -ne (Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -eq $appName })
+    try {
+        $installed = @(Get-StoreAppInstalled -Name $appName)
+        $provisioned = @(Get-StoreAppProvisioned -Name $appName)
+    }
+    catch {
+        Write-Host "  [VERIFY FAILED] $displayName (query failed: $_)" -ForegroundColor Red
+        $unchecked += $appName
+        $outcome.Failed = $true
+        $verified = $false
+        continue
+    }
 
-    if (-not $appxRemains -and -not $provRemains) {
+    $left = @()
+    if ($installed.Count -gt 0) { $left += Format-StoreAppRemaining -Packages $installed }
+    if ($provisioned.Count -gt 0) { $left += "$appName (provisioned)" }
+
+    if ($left.Count -eq 0) {
         Write-Host "  [VERIFIED] $displayName (not installed)" -ForegroundColor Green
-        $verifyPass++
-    } else {
-        $remaining = @()
-        if ($appxRemains) { $remaining += "AppxPackage" }
-        if ($provRemains) { $remaining += "Provisioned" }
-        Write-Host "  [VERIFY FAILED] $displayName (still: $($remaining -join ', '))" -ForegroundColor Red
-        $verifyFail++
+    }
+    else {
+        Write-Host "  [VERIFY FAILED] $displayName (still: $($left -join ', '))" -ForegroundColor Red
+        $remaining += $left
+        $outcome.Failed = $true
+        $verified = $false
     }
 }
 
 Write-Host ""
-$verified = ($verifyFail -eq 0)
 
 # ========================================
 # Result Summary
 # ========================================
-return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount -Title "Execution Results" -Verified $verified)
+$failCount = @($outcomes | Where-Object { $_.Failed }).Count
+$successCount = @($outcomes | Where-Object { -not $_.Failed -and $_.Removed }).Count
+$skipCount = @($outcomes | Where-Object { -not $_.Failed -and -not $_.Removed }).Count
+
+$notes = @()
+if ($remaining.Count -gt 0) { $notes += "Remaining: $($remaining -join ', ')" }
+if ($unchecked.Count -gt 0) { $notes += "Could not verify: $($unchecked -join ', ')" }
+foreach ($note in $notes) { Show-Error $note }
+
+return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount -Title "Execution Results" -MessageSuffix ($notes -join '; ') -Verified $verified)

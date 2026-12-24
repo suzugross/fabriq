@@ -1,6 +1,11 @@
 ■ 概要
 不要なMicrosoft Storeアプリ（UWPアプリ）を一括削除します。
-現在のユーザーからの削除と、プロビジョニング済みパッケージの削除の両方を行います。
+PC の全ユーザーからの削除と、プロビジョニング済みパッケージの削除の両方を行います。
+
+【注意】
+・一覧のアプリは、サインイン中のユーザーだけでなく、PC の全ユーザーから
+  削除されます。
+・言語パックは標準の storeapp_list.csv に入れていません。
 
 ■ 設定ファイル
 [storeapp_list.csv]
@@ -17,11 +22,13 @@
   30,Microsoft.BingWeather,0,Bing Weather（残す）,
 
 ■ AppName の調べ方
-PowerShellで「Get-AppxPackage | Select Name」を実行すると
+管理者として起動した PowerShell で
+「Get-AppxPackage -AllUsers | Select Name」を実行すると、全ユーザーの
 インストール済みアプリのパッケージ名を確認できます。
 
 ■ 前提条件
-・管理者権限が必要です（ProvisionedPackage の削除に必要）
+・管理者権限が必要です（全ユーザーの AppxPackage の確認と削除、
+  ProvisionedPackage の削除に必要）
 ・Appx 関連 cmdlet（Get-AppxPackage / Remove-AppxPackage /
   Get-AppxProvisionedPackage / Remove-AppxProvisionedPackage）が
   利用可能であること
@@ -32,14 +39,26 @@ AutoPilot モードでは確認をスキップして CSV の設定を自動適�
 ■ 動作の流れ
 1. storeapp_list.csv を読み込み、削除対象を一覧表示
 2. 実行確認（Y/N）
-3. 各アプリについて AppxPackage と ProvisionedPackage を削除
-4. 削除後、AppxPackage / ProvisionedPackage を再確認して検証
+3. 各アプリについて、次の順に削除
+   (1) 全ユーザーの AppxPackage（バンドルが先、残った本体が後）
+   (2) ProvisionedPackage
+   (1) のあともアプリが残っているユーザーがいる場合、(2) は行わず失敗に
+   します。ProvisionedPackage だけを消すと Sysprep が失敗するためです。
+4. すべてのアプリの処理後、AppxPackage / ProvisionedPackage を再確認して検証
 
 ■ Post-Apply Verification
-適用後に Get-AppxPackage / Get-AppxProvisionedPackage で
-対象アプリが残存していないかを再確認して検証します。
-両方とも残っていなければ [VERIFIED]、いずれかが残っていれば
-[VERIFY FAILED] としてカウントします。
+適用後に Get-AppxPackage -AllUsers / Get-AppxProvisionedPackage で
+対象アプリがどのユーザーにも残っていないかを再確認して検証します。
+両方とも残っていなければ [VERIFIED]、いずれかが残っているか、
+確認そのものに失敗した場合は [VERIFY FAILED] になります。
+・[VERIFY FAILED] のアプリは失敗として数えます（Success にはなりません）。
+・残ったアプリとユーザーは、画面と結果メッセージに表示します。
+  例: Remaining: MSTeams (user1, user2), MSTeams (provisioned)
+  ユーザー名が分からない場合は SID を表示します。
+  (provisioned) は ProvisionedPackage が残っていることを表します。
+・確認できなかったアプリは「Could not verify: アプリ名」と表示します。
+・どのユーザーにもインストールされておらず、PC に置かれているだけの
+  パッケージ（Staged）は、残存として数えません。
 結果は -Verified で New-BatchResult に返却されます。
 
 ■ 使用環境変数
