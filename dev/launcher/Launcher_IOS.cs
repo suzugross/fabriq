@@ -79,7 +79,7 @@ namespace FabriqIos
                 };
 
                 // Retries when conhost.exe ends before the script runs
-                // (seen right after a user's first sign-in).
+                // (seen right after a sign-in).
                 string failure = Fabriq.ConhostStarter.Start(
                     psi,
                     Fabriq.ConhostStarter.DefaultWatchMs,

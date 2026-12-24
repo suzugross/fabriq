@@ -1,8 +1,8 @@
 // ========================================
 // Conhost Starter (shared by Launcher.cs and Launcher_IOS.cs)
 //
-// Right after a user's very first sign-in, conhost.exe can end within about
-// 0.1 s without starting powershell.exe, and works again a moment later. A
+// Right after a sign-in, conhost.exe can end within about 0.1 s without
+// starting powershell.exe (0x80070003), and works again a moment later. A
 // RunOnce entry fires only once, so that one failure used to end the
 // unattended resume without any message. This class starts conhost.exe
 // again until the script inside it is really running.
@@ -30,6 +30,9 @@ namespace Fabriq
         // and a script that does not know the signal.
         public const int DefaultWatchMs = 5000;
         public const int DefaultRetryDelayMs = 500;
+
+        // Do not shorten. On a test VM the failures went on for up to 0.9 s at
+        // a user's first sign-in and up to 7.4 s (12 attempts) at later ones.
         public const int DefaultBudgetMs = 30000;
 
         // Returns null when the console is running, otherwise the reason for

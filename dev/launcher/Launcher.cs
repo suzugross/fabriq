@@ -61,7 +61,7 @@ namespace Fabriq
                 // (reliable window-size control; Windows Terminal ignores mode con).
                 // The launcher exits as soon as main.ps1 reports that it is
                 // running; ConhostStarter retries when conhost.exe ends before
-                // that (seen right after a user's first sign-in).
+                // that (seen right after a sign-in).
                 // UseShellExecute = true ensures the child is launched via
                 // ShellExecuteEx and gets its own fresh console window, matching
                 // the experience of double-clicking conhost.exe from Explorer.
