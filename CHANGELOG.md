@@ -16,6 +16,14 @@
 ## [Unreleased]
 
 ### Fixed
+- modules/standard/reg_hkcu_config, reg_hklm_config (いずれも v1.2.0 → v1.2.1 / PATCH): **2147483648 以上の REG_DWORD が、
+  正しく書けているのに検証で失敗する問題**（Verified=False になり `__GATE__` で止まる）。`Get-ItemProperty` は
+  この範囲の値を UInt32 で返すため、比較の `[int]` へのキャストが例外になり、不一致と判定していた。
+  読み戻した値も、期待値と同じ変換関数に通してから比べる。
+  - 9223372036854775808 以上の REG_QWORD も同じ原因で失敗していたため、あわせて直した。
+  - `0xFFFFFFFF` や `-1` と書いた行も検証を通る。適用前の `[Current]` / `[Change]` の表示も正しくなる。
+  - 書き込みの処理、CSV の列、REQUIRES_KERNEL は不変。
+  - テスト tests/modules/reg_config/NumericValueMatch.tests.ps1 を追加（HKCU の一時キーに書いて読み戻す）。
 - modules/standard/sysprep_config (v1.3.1 → v1.4.0 / MINOR): **Sysprep が検証で止まっても Success になる問題**（TM t-0126）。
   終了コードだけで判定していたため、「Windows のインストールを検証できませんでした」の窓で OK を押すと成功と記録されていた。
   終了コードが 0、レジストリの ImageState が期待値（oobe / audit ごと）、今回の実行で書かれた Sysprep_succeeded.tag が
