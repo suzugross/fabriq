@@ -42,6 +42,20 @@
   - `0xFFFFFFFF` や `-1` と書いた行も検証を通る。適用前の `[Current]` / `[Change]` の表示も正しくなる。
   - 書き込みの処理、CSV の列、REQUIRES_KERNEL は不変。
   - テスト tests/modules/reg_config/NumericValueMatch.tests.ps1 を追加（HKCU の一時キーに書いて読み戻す）。
+- modules/standard/generic_batch_runner (v1.1.0 → v1.1.1 / PATCH): **引用符を含む引数（例: `a1 "b 2"`）でバッチが起動しない問題**と、
+  **すぐ終わるバッチが成功しても Error になる問題**。
+  - cmd.exe が `/c` のあとの最初と最後の引用符を外すため、起動の形を `/s /c ""パス" 引数"` にした。`&` や `^` などを含む
+    パスのバッチも起動するようになった。
+  - 起動直後にプロセスのハンドルを保持し、待つ前に終わったバッチの終了コードも読めるようにした。それでも読めないときは、
+    理由を出して失敗にする。
+  - **書き直しが必要な場合**: 以前の問題を避けるために前後に余分な `"` を足した引数（例: `" a1 "b 2""`）は、`a1 "b 2"` に
+    書き直す。`"" a1` のような空の引数は、消えずにそのまま渡るようになった。CSV の列は不変。
+- modules/standard/generic_process_runner (v1.2.1 → v1.2.2 / PATCH): `NoNewWindow=1` の行で、すぐ終わるプロセスが成功しても
+  Error になる問題。上と同じ直し方で、終了コードが読めないときは理由を出して失敗にする。
+- modules/standard/app_config (v1.1.1 → v1.1.2 / PATCH): bat のインストーラーが、引用符を含む `SilentArgs` で起動しない問題。
+  前後に余分な `"` を足して避けていた場合は、書き直しが必要（generic_batch_runner と同じ）。
+- modules/standard/bloatware_remove (v1.0.0 → v1.0.1 / PATCH): アンインストールの文字列に引用符付きの引数があると起動しない問題。
+  - テスト tests/modules/generic_batch_runner/BatchLaunch.tests.ps1、tests/modules/app_config/BatInstaller.tests.ps1 を追加。
 - modules/standard/sysprep_config (v1.3.1 → v1.4.0 / MINOR): **Sysprep が検証で止まっても Success になる問題**（TM t-0126）。
   終了コードだけで判定していたため、「Windows のインストールを検証できませんでした」の窓で OK を押すと成功と記録されていた。
   終了コードが 0、レジストリの ImageState が期待値（oobe / audit ごと）、今回の実行で書かれた Sysprep_succeeded.tag が

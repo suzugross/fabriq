@@ -142,12 +142,13 @@ foreach ($app in $enabledApps) {
             "bat" {
                 Show-Info "Executing BAT installation..."
                 $installerDir = Split-Path $installerPath -Parent
-                if ([string]::IsNullOrWhiteSpace($app.SilentArgs)) {
-                    $batArgs = "/c `"$installerPath`""
+                # /s with an extra outer pair of quotes: cmd.exe removes exactly
+                # that pair, so quotes in SilentArgs reach the batch unchanged.
+                $batCommand = "`"$installerPath`""
+                if (-not [string]::IsNullOrWhiteSpace($app.SilentArgs)) {
+                    $batCommand += " $($app.SilentArgs)"
                 }
-                else {
-                    $batArgs = "/c `"$installerPath`" $($app.SilentArgs)"
-                }
+                $batArgs = "/s /c `"$batCommand`""
                 $process = Start-Process cmd.exe -ArgumentList $batArgs -WorkingDirectory $installerDir -Wait -PassThru
             }
             default {

@@ -213,6 +213,9 @@ foreach ($proc in $processList) {
 
     try {
         $process = Start-Process @spParams
+        # Keep the handle: with NoNewWindow, ExitCode is empty when the process
+        # ends before Wait-Process.
+        $null = $process.Handle
 
         Show-Info "Process started (PID: $($process.Id))"
 
@@ -285,6 +288,10 @@ foreach ($proc in $processList) {
         }
         elseif ($stillRunning) {
             Show-Error "$desc : '$waitProcessName' still running after ${defaultPollCeilingSec}s ceiling (left running)"
+            $failCount++
+        }
+        elseif ($null -eq $exitCode) {
+            Show-Error "$desc : finished, but its exit code could not be read"
             $failCount++
         }
         elseif ($exitCode -in $successList) {

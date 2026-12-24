@@ -24,7 +24,8 @@ file/ ディレクトリにインストーラーを配置してください。
 ■ Type ごとの動作
 ・exe : SilentArgs を引数としてEXEを実行
 ・msi : msiexec /i で実行（SilentArgs が追加引数）
-・bat : cmd /c で実行
+・bat : cmd /c で実行（SilentArgs はバッチ名の後ろに書くとおりに書く。
+        空白を含む値は " で囲む。例: /mode "full install"）
 
 ■ 前提条件
 ・インストーラーによっては管理者権限が必要な場合があります
