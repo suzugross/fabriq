@@ -123,3 +123,79 @@ Describe 'robocopy_config: jobs with a sign-in' {
         }
     }
 }
+
+Describe 'robocopy_config: when the source is looked up' {
+
+    BeforeAll {
+        # Test-Path and the API write into one list, so the order is visible.
+        # A path on the share "locked" exists only after a sign-in, one on
+        # "open" always; a name with "missing" never exists.
+        $script:Events = Join-Path $script:Work 'events.log'
+        $orderPrelude = Join-Path $script:Work 'order.ps1'
+        Set-Content -LiteralPath $orderPrelude -Encoding Ascii -Value @"
+Add-Type -TypeDefinition 'namespace FabriqRobocopy { public static class Network {
+    public static bool SignedIn;
+    public static int Connect(string share, string user, string password) {
+        System.IO.File.AppendAllText(@"$script:Events", "connect " + share + "\n");
+        if (user != "good") { return 1326; }
+        SignedIn = true; return 0; } } }'
+function Test-Path {
+    param([string]`$Path)
+    [System.IO.File]::AppendAllText('$script:Events', "look `$Path``n")
+    if (`$Path -like '*missing*') { return `$false }
+    if (`$Path -like '\\srv\locked*') { return [FabriqRobocopy.Network]::SignedIn }
+    return `$true
+}
+"@
+        function Invoke-OrderJob {
+            param([string]$Source, [string]$Destination = 'C:\fabriq_test_target', [string]$User = 'good')
+            if ([System.IO.File]::Exists($script:Events)) { [System.IO.File]::Delete($script:Events) }
+            $job = New-Job -Id '1' -User $User -Password $(if ($User) { 'Any"1' })
+            $job.Source = $Source
+            $job.Destination = $Destination
+            $run = Invoke-RobocopyModule -Name 'order' -Rows @($job) -Prelude $orderPrelude
+            $run | Add-Member -NotePropertyName Events -NotePropertyValue @(Get-Calls $script:Events)
+            return $run
+        }
+    }
+
+    It 'looks at a share only after the sign-in, and copies' {
+        $run = Invoke-OrderJob -Source '\\srv\locked\data'
+        $run.Events | Should -Be @('connect \\srv\locked', 'look \\srv\locked\data')
+        $run.Output | Should -Match 'RESULT Success=1 Skip=0 Fail=0'
+        $run.Output | Should -Match '\[CHECK AFTER SIGN-IN\] job 1'
+        $run.Output | Should -Not -Match 'NOT FOUND'
+        $run.Copies.Count | Should -Be 1
+        $run.Net | Should -Be @('use<>\\srv\locked<>/delete<>/y')
+    }
+
+    It 'disconnects when the source is missing after the sign-in' {
+        $run = Invoke-OrderJob -Source '\\srv\locked\missing'
+        $run.Output | Should -Match 'Source not found: \\\\srv\\locked\\missing'
+        $run.Output | Should -Match 'RESULT Success=0 Skip=0 Fail=1'
+        $run.Copies.Count | Should -Be 0
+        $run.Net | Should -Be @('use<>\\srv\locked<>/delete<>/y')
+    }
+
+    It 'does not look at the share when the sign-in is refused' {
+        $run = Invoke-OrderJob -Source '\\srv\locked\data' -User 'bad'
+        $run.Events | Should -Be @('connect \\srv\locked')
+        $run.Output | Should -Match 'Connection failed \(error 1326\)'
+        $run.Copies.Count | Should -Be 0
+        $run.Net.Count | Should -Be 0
+    }
+
+    It 'does not sign in when a local source is missing' {
+        $run = Invoke-OrderJob -Source 'C:\fabriq_missing' -Destination '\\srv\locked\target'
+        $run.Output | Should -Match 'Source not found: C:\\fabriq_missing'
+        ($run.Events -join "`n") | Should -Not -Match 'connect'
+        $run.Net.Count | Should -Be 0
+    }
+
+    It 'handles a share without AuthUser as before' {
+        $run = Invoke-OrderJob -Source '\\srv\open\data' -User ''
+        ($run.Events -join "`n") | Should -Not -Match 'connect'
+        $run.Output | Should -Match '\[READY\] job 1'
+        $run.Output | Should -Match 'RESULT Success=1 Skip=0 Fail=0'
+    }
+}

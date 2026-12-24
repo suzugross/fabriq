@@ -99,8 +99,10 @@ Robocopy によるファイル/フォルダコピーを実行するモジュー�
   動作フロー:
     1. Source/Destination から UNC 共有ルート（\\Server\Share）を抽出
     2. Windows の API（WNetAddConnection2）で接続確立。ドライブ文字は使わない
-    3. Robocopy 実行（OS レベルの SMB セッションキャッシュを再利用）
-    4. finally ブロックで net use /delete（確実な切断）
+    3. Source がその共有にある場合は、ここで有無を確認
+       （実行前の一覧では調べず [CHECK AFTER SIGN-IN] と表示）
+    4. Robocopy 実行（OS レベルの SMB セッションキャッシュを再利用）
+    5. 成功・失敗にかかわらず net use /delete で切断
 
   注意事項:
     - AuthUser と AuthPass の両方が設定されている場合のみ有効

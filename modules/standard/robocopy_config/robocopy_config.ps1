@@ -10,6 +10,7 @@
 # - Requires administrator privileges for some operations
 # - Robocopy ExitCode 0-7 = success/warning, 8+ = failure
 # - Source must exist; Destination reachability is delegated to Robocopy
+# - A source on a share with AuthUser/AuthPass is looked up after the sign-in
 # - Baseline /R:3 /W:5 /NP is always applied (safeguard)
 # - UNC authentication via optional AuthUser/AuthPass columns
 # ========================================
@@ -24,6 +25,13 @@ Write-Host ""
 # ========================================
 # Helper Functions
 # ========================================
+
+# Returns "\\server\share" of a UNC path, otherwise $null.
+function Get-UncShareRoot {
+    param([string]$Path)
+    if ($Path -match '^(\\\\[^\\]+\\[^\\]+)') { return $Matches[1] }
+    return $null
+}
 
 # Loads the API that connects to a share. Throws when it cannot be compiled.
 # The API is used instead of "net use" because net.exe takes the password
@@ -112,10 +120,16 @@ Write-Host ""
 foreach ($item in $enabledItems) {
     $displayName = if ($item.Description) { $item.Description } else { "Job $($item.ID)" }
 
-    # Source existence check for display
-    $srcExists = Test-Path $item.Source
+    # Source existence check for display. A share that needs a sign-in is not
+    # touched yet: it would look missing, and access with the current account
+    # can make Windows refuse the other user name later (error 1219).
+    $useAuth = -not [string]::IsNullOrWhiteSpace($item.AuthUser) -and
+               -not [string]::IsNullOrWhiteSpace($item.AuthPass)
 
-    if ($srcExists) {
+    if ($useAuth -and (Get-UncShareRoot $item.Source)) {
+        Write-Host "  [CHECK AFTER SIGN-IN] $displayName" -ForegroundColor Yellow
+    }
+    elseif (Test-Path $item.Source) {
         Write-Host "  [READY] $displayName" -ForegroundColor Yellow
     }
     else {
@@ -177,10 +191,14 @@ foreach ($item in $enabledItems) {
     Write-Host "Executing: $displayName" -ForegroundColor Cyan
     Write-Host "----------------------------------------" -ForegroundColor White
 
+    $useAuth = -not [string]::IsNullOrWhiteSpace($item.AuthUser) -and
+               -not [string]::IsNullOrWhiteSpace($item.AuthPass)
+    $checkAfterSignIn = $useAuth -and $null -ne (Get-UncShareRoot $item.Source)
+
     # ----------------------------------------
     # Source existence check (outside try)
     # ----------------------------------------
-    if (-not (Test-Path $item.Source)) {
+    if (-not $checkAfterSignIn -and -not (Test-Path $item.Source)) {
         Show-Error "Source not found: $($item.Source)"
         Write-Host ""
         $failCount++
@@ -192,18 +210,14 @@ foreach ($item in $enabledItems) {
     # ----------------------------------------
     $connectedShares = @()
     $authFailed = $false
-    $useAuth = -not [string]::IsNullOrWhiteSpace($item.AuthUser) -and
-               -not [string]::IsNullOrWhiteSpace($item.AuthPass)
 
     if ($useAuth) {
         # Extract unique UNC share roots from Source and Destination
         $uncShares = @()
         foreach ($path in @($item.Source, $item.Destination)) {
-            if ("$path" -match '^(\\\\[^\\]+\\[^\\]+)') {
-                $share = $Matches[1]
-                if ($uncShares -inotcontains $share) {
-                    $uncShares += $share
-                }
+            $share = Get-UncShareRoot $path
+            if ($share -and $uncShares -inotcontains $share) {
+                $uncShares += $share
             }
         }
 
@@ -240,6 +254,15 @@ foreach ($item in $enabledItems) {
         foreach ($s in $connectedShares) {
             & net use $s /delete /y 2>&1 | Out-Null
         }
+        Write-Host ""
+        $failCount++
+        continue
+    }
+
+    # Source on a share that needed the sign-in
+    if ($checkAfterSignIn -and -not (Test-Path $item.Source)) {
+        Show-Error "Source not found: $($item.Source)"
+        foreach ($s in $connectedShares) { & net use $s /delete /y 2>&1 | Out-Null }
         Write-Host ""
         $failCount++
         continue

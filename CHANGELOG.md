@@ -58,6 +58,10 @@
     最長 7.4 秒（12 回）続いたため、打ち切りの 30 秒は短くしない。
   - 合図がなくても 5 秒動いていれば起動したとみなす（古い main.ps1 との組み合わせ、遅い PC）。
   - 共通処理は dev/launcher/ConhostStarter.cs。テスト tests/launcher/ConhostStarter.tests.ps1 を追加。
+- modules/standard/robocopy_config (v1.1.1 → v1.1.2 / PATCH): **コピー元がサインインの必要な共有にあると、サインインする前に
+  「Source not found」で失敗する問題**（TM t-0124）。AuthUser / AuthPass があり、コピー元が共有のときだけ、有無の確認を
+  サインインのあとに移した。サインイン後にもない場合は、切断してから失敗にする。実行前の一覧でもその共有には触らず、
+  `[CHECK AFTER SIGN-IN]` と表示する。ローカルのコピー元と、AuthUser のない行の動作は不変。
 - modules/standard/credential_config (v0.1.0 → v0.1.2 / PATCH): **登録できていないのに成功と表示する問題と、`"` や空白を
   含むパスワードを登録できない問題**（TM t-0120）。v0.1.0 は `"` を含む値を誤った値で登録していた。**v0.1.1 は普通の
   パスワードも登録できないため使わないこと**（引数を丸ごと囲むと、cmdkey.exe は何もせずに終了コード 0 を返す）。
