@@ -36,6 +36,8 @@ Describe 'Register-FabriqRunOnce' {
         # Default environment: Fabriq.exe present, RunOnce key present.
         # Individual tests override with more-recently-defined mocks.
         Mock Test-Path { $true }
+        # Keep the repository's own Fabriq.exe untouched.
+        Mock Remove-ZoneIdentifier {}
     }
 
     Context 'Success path' {
@@ -84,6 +86,7 @@ Describe 'Register-FabriqRunOnce' {
             $result | Should -BeFalse
             Should -Invoke New-ItemProperty -Exactly -Times 0
             Should -Invoke New-Item -Exactly -Times 0
+            Should -Invoke Remove-ZoneIdentifier -Exactly -Times 0
         }
 
         It 'returns $false when the registry write throws (access denied etc.)' {
@@ -91,5 +94,52 @@ Describe 'Register-FabriqRunOnce' {
             $result = Register-FabriqRunOnce
             $result | Should -BeFalse
         }
+    }
+}
+
+# Real files in TestDrive, so Test-Path and Remove-ZoneIdentifier are real here.
+# The registry-write interception stays unconditional (see SAFETY note above).
+Describe 'Register-FabriqRunOnce with a downloaded Fabriq.exe (Mark of the Web)' {
+
+    BeforeEach {
+        Mock New-Item {}
+        Mock New-ItemProperty {}
+        Mock Show-Warning {}
+
+        $script:MarkedExe = Join-Path (Get-Item -LiteralPath 'TestDrive:\').FullName 'Fabriq.exe'
+        Set-Content -LiteralPath $script:MarkedExe -Value 'dummy'
+        Set-Content -LiteralPath $script:MarkedExe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+        Push-Location -LiteralPath (Split-Path $script:MarkedExe -Parent)
+    }
+
+    AfterEach {
+        Pop-Location
+        Set-ItemProperty -LiteralPath $script:MarkedExe -Name IsReadOnly -Value $false
+        Remove-Item -LiteralPath $script:MarkedExe
+    }
+
+    It 'clears the mark before the entry is written' {
+        Mock New-ItemProperty {
+            $script:MarkedAtWrite = [bool](Get-Item -LiteralPath $script:MarkedExe -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+        }
+        $script:MarkedAtWrite = $null
+        Register-FabriqRunOnce | Should -BeTrue
+        $script:MarkedAtWrite | Should -BeFalse
+        $script:MarkedAtWrite | Should -Not -BeNullOrEmpty
+        Should -Invoke Show-Warning -Exactly -Times 0
+    }
+
+    It 'warns but still registers when the mark cannot be cleared (read-only file)' {
+        Set-ItemProperty -LiteralPath $script:MarkedExe -Name IsReadOnly -Value $true
+        Register-FabriqRunOnce | Should -BeTrue
+        [bool](Get-Item -LiteralPath $script:MarkedExe -Stream Zone.Identifier -ErrorAction SilentlyContinue) | Should -BeTrue
+        Should -Invoke Show-Warning -Exactly -Times 1
+        Should -Invoke New-ItemProperty -Exactly -Times 1
+    }
+
+    It 'still registers when clearing the mark throws' {
+        Mock Remove-ZoneIdentifier { throw 'no stream support' }
+        Register-FabriqRunOnce | Should -BeTrue
+        Should -Invoke New-ItemProperty -Exactly -Times 1
     }
 }

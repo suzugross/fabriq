@@ -54,6 +54,12 @@
   `ConvertTo-NativeArgument` / `Invoke-NativeQuiet` を両モジュールに追加した。コマンドの出力は表示しない。
   成否の判定（終了コード）は不変。log_uploader の標準入力は閉じて渡すため、入力待ちで止まらない。
   テスト tests/modules/log_uploader/PasswordArgument.tests.ps1 を追加。
+- kernel/common.ps1 (`Register-FabriqRunOnce`), modules/standard/restart_config (v1.0.0 → v1.0.1 / PATCH),
+  apps/fabriq_ios (v0.7.3、`reload`): **「インターネットから」の印（Mark of the Web）が付いた Fabriq.exe が、再起動のあと
+  「開いているファイル - セキュリティの警告」の窓で止まる問題**（TM t-0121、t-0118 の RunOnce 側）。RunOnce に登録する
+  前に、既存の公開関数 Remove-ZoneIdentifier で起動する exe の印を外す。外せない場合は Show-Warning を出して登録を
+  続ける。戻り値と登録内容、REQUIRES_KERNEL は不変。テストを Register-FabriqRunOnce / reload の既存テストと
+  tests/modules/restart_config/MarkOfTheWeb.tests.ps1 に追加。
 - modules/standard/app_config (v1.1.0 → v1.1.1 / PATCH), modules/standard/generic_process_runner (v1.2.0 → v1.2.1 / PATCH):
   **ダウンロードした exe が「開いているファイル - セキュリティの警告」の窓で止まる問題**（TM t-0118）。
   ブラウザで入手した zip をエクスプローラーで展開すると Mark of the Web（Zone.Identifier）が付き、

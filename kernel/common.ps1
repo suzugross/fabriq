@@ -5054,6 +5054,18 @@ function Register-FabriqRunOnce {
         return $false
     }
 
+    # A downloaded exe keeps the Mark of the Web, and RunOnce would then stop at
+    # the "Open File - Security Warning" dialog after the reboot. Best effort:
+    # the registration goes on even when the mark stays (e.g. read-only file).
+    $stillMarked = $false
+    try {
+        Remove-ZoneIdentifier -Path $fabriqExe
+        $stillMarked = [bool](Get-Item -LiteralPath $fabriqExe -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+    } catch { }
+    if ($stillMarked) {
+        Show-Warning "Mark of the Web could not be removed (read-only file?). A security warning dialog may block the start after the reboot: $fabriqExe"
+    }
+
     $runOnceValue = "`"$fabriqExe`""
     $entryPoint = "Fabriq.exe"
 

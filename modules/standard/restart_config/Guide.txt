@@ -16,8 +16,11 @@ Fabriq を RunOnce に登録し、PCを再起動します。
 1. Fabriq.exe の存在確認
 2. 登録予定の RunOnce 内容を表示
 3. 実行確認（Y/N）
-4. レジストリ HKLM\...\RunOnce に FabriqAutoStart = "Fabriq.exe" を登録
-5. 10 秒カウントダウン後にPCを再起動
+4. Fabriq.exe の Mark of the Web（ダウンロードしたファイルに付く印）を解除
+   （残っていると再起動後に警告の窓で止まるため。解除できないときは警告を
+   出して続行）
+5. レジストリ HKLM\...\RunOnce に FabriqAutoStart = "Fabriq.exe" を登録
+6. 10 秒カウントダウン後にPCを再起動
 
 ■ AutoPilot 非対応
 本モジュールは AutoPilot モードに対応していません。

@@ -14,6 +14,8 @@ BeforeAll {
     # kernel\common.ps1). Provide a no-op stub so the branch is harmless;
     # the RunOnce body that also uses it is fully mocked away below.
     function Show-Error { param([string]$Message) }
+    function Show-Warning { param([string]$Message) }
+    function Remove-ZoneIdentifier { param([string]$Path) }
 }
 
 Describe 'Invoke-FabriqIosReload' {
@@ -60,5 +62,40 @@ Describe 'Invoke-FabriqIosReload' {
             Should -Invoke Register-FabriqIosRunOnce -Times 1 -Exactly
             Should -Invoke Restart-Computer -Times 0 -Exactly
         }
+    }
+}
+
+# The registry write is mocked unconditionally: a real entry would start
+# Fabriq_IOS.exe at the next sign-in of this machine.
+Describe 'Register-FabriqIosRunOnce' {
+    BeforeEach {
+        Mock New-Item { }
+        Mock New-ItemProperty { }
+        Mock Remove-ZoneIdentifier { }
+        Mock Show-Warning { }
+        $script:FabriqRoot = (Get-Item -LiteralPath 'TestDrive:\').FullName
+        $script:Exe = Join-Path $script:FabriqRoot 'Fabriq_IOS.exe'
+        Set-Content -LiteralPath $script:Exe -Value 'dummy'
+    }
+
+    It 'clears the Mark of the Web and registers the entry' {
+        Register-FabriqIosRunOnce | Should -BeTrue
+        Should -Invoke Remove-ZoneIdentifier -Times 1 -Exactly -ParameterFilter { $Path -eq $script:Exe }
+        Should -Invoke New-ItemProperty -Times 1 -Exactly -ParameterFilter { $Name -eq 'FabriqIosAutoStart' }
+        Should -Invoke Show-Warning -Times 0 -Exactly
+    }
+
+    It 'warns but still registers when the mark stays' {
+        Set-Content -LiteralPath $script:Exe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+        Register-FabriqIosRunOnce | Should -BeTrue
+        Should -Invoke Show-Warning -Times 1 -Exactly
+        Should -Invoke New-ItemProperty -Times 1 -Exactly
+    }
+
+    It 'returns $false without touching anything when the exe is missing' {
+        Remove-Item -LiteralPath $script:Exe
+        Register-FabriqIosRunOnce | Should -BeFalse
+        Should -Invoke Remove-ZoneIdentifier -Times 0 -Exactly
+        Should -Invoke New-ItemProperty -Times 0 -Exactly
     }
 }

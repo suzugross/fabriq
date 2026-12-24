@@ -18,6 +18,18 @@ function Register-FabriqIosRunOnce {
         Show-Error ("Fabriq_IOS.exe not found, cannot arm post-reboot relaunch: {0}" -f $exe)
         return $false
     }
+    # A downloaded exe keeps the Mark of the Web, and RunOnce would then stop at
+    # the "Open File - Security Warning" dialog after the reboot. Best effort:
+    # the registration goes on even when the mark stays (e.g. read-only file).
+    $stillMarked = $false
+    try {
+        Remove-ZoneIdentifier -Path $exe
+        $stillMarked = [bool](Get-Item -LiteralPath $exe -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+    } catch { }
+    if ($stillMarked) {
+        Show-Warning "Mark of the Web could not be removed (read-only file?). A security warning dialog may block the start after the reboot: $exe"
+    }
+
     $runOncePath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
     try {
         if (-not (Test-Path $runOncePath)) {
