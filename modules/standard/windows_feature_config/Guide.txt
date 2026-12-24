@@ -118,7 +118,9 @@ WSUS が GPO で構成されている環境では、Source 空欄での WU 経�
   Step 3   : ドライラン表示 (現在の State + Source パス事前検証)
              ・[APPLY]               : 変更予定
              ・[Current]             : 既に目標 state、Step 5 で skip
-             ・[NOT FOUND]           : DISM が認識しない FeatureName
+             ・[NOT FOUND - SKIP]    : Disable の対象がこの Windows にない (Step 5 で skip)
+             ・[NOT FOUND]           : Enable の対象がこの Windows にない (Step 5 で失敗)
+             ・[QUERY FAILED]        : 状態を照会できない (Step 5 で失敗、理由を表示)
              ・[NEEDS SOURCE OR WU]  : payload removed + Source 未指定
              ・[BAD SOURCE]          : Source パスが存在しない or *.cab 不在
              ・[INVALID]             : Action が Enable/Disable 以外
@@ -132,7 +134,8 @@ WSUS が GPO で構成されている環境では、Source 空欄での WU 経�
              ・Enable: State ∈ {Enabled, EnablePending} で PASS
              ・Disable: State ∈ {Disabled, DisablePending,
                                  DisabledWithPayloadRemoved} で PASS
-             ・全行 PASS なら -Verified $true で New-BatchResult 返却
+             ・Disable の対象が適用前からない行は PASS / FAIL に数えない
+             ・数えた行がすべて PASS なら -Verified $true で New-BatchResult 返却
   Step 6   : New-BatchResult で集計返却
 
 
@@ -164,6 +167,24 @@ DISM cmdlet 成功後に Get-WindowsOptionalFeature を再実行し、State が
 
 verifyFail=0 かつ verifyPass>0 のとき New-BatchResult に -Verified $true を
 渡し、実行履歴の Verified 列に PASS が記録されます。
+
+
+■ この Windows にない機能
+
+Windows の版によって、機能そのものがなくなっていることがあります
+(例: Windows 11 26H2 の MicrosoftWindowsPowerShellV2Root)。
+
+  Disable : 無効化するものがないため skip。ほかに処理した行がなければ
+            結果は Skipped、Verified は空欄になり、__GATE__ でも止まりません
+  Enable  : 失敗 (Unknown feature)
+
+機能名の打ち間違いも「ない機能」になります。結果メッセージの
+"(not found, skipped: 機能名)" に意図しない名前がないか確認してください。
+
+「ない」と扱うのは、名前での照会が空で、機能の一覧にもその名前がない場合
+だけです。権限不足や DISM の異常で状態が分からないときは、Disable でも
+失敗になります。ない機能があると、一覧の取得のため、表示と検証でそれぞれ
+数秒余分にかかります。
 
 
 ■ 冪等性

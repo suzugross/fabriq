@@ -49,6 +49,15 @@
   - 完全一致が 2 件以上（PC 名の重複）のときと、完全一致がないとき（末尾一致、4 文字以上）の動きは変更なし。
   - ほかにも末尾が一致する PC 名があるときは一覧に残し、状態表示にその台数を出す（似た名前の取り違えに気づくため）。
   - テスト tests/operator/SessionHostSelect.tests.ps1 にケースを追加。
+- modules/standard/windows_feature_config (v0.2.0 → v0.3.0 / MINOR): **Windows にない機能を無効化しようとすると
+  失敗になり、無人の実行が止まる問題**（例: Windows 11 26H2 の MicrosoftWindowsPowerShellV2Root）。
+  無効化の対象がないときは Skip に数え、検証にも数えない。全行がそうなら Skipped（`-Verified $null`）になる。
+  有効化の対象がないときは、これまでどおり失敗。
+  - 「ない」と扱うのは、名前での照会が空で、機能の一覧にもその名前がないときだけ。`Get-WindowsOptionalFeature` は
+    名前での照会の失敗も空で返しうるため、一覧で裏付けを取る。状態が分からないときは、無効化でも理由を出して失敗にする。
+  - 打ち間違いに気付けるよう、画面と結果メッセージに機能名を出す（例: `(not found, skipped: SMB1Protcol)`）。
+  - CSV の列と REQUIRES_KERNEL は不変。テスト tests/modules/windows_feature_config/MissingFeature.tests.ps1 を追加
+    （DISM は呼ばない）。
 
 ## [3.7.1] - 2026-12-24
 

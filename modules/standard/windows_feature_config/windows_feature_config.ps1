@@ -86,17 +86,63 @@ function Test-FeatureSourcePath {
     return [PSCustomObject]@{ Valid = $true; Reason = 'ok'; CabCount = $cabs.Count }
 }
 
-function Get-FeatureStateSafely {
-    # Returns the current State string, or $null when the feature name is
-    # unknown to DISM on this OS.
-    param([string]$FeatureName)
+function Format-QueryError {
+    # One-line text with the HRESULT, which does not depend on the UI language.
+    param($ErrorRecord)
+    $text = ($ErrorRecord.Exception.Message -replace '\s+', ' ').Trim()
+    return ('0x{0:X8} {1}' -f $ErrorRecord.Exception.HResult, $text)
+}
+
+function Get-FeatureState {
+    # Returns Kind / State / Reason for one feature name:
+    #   Found   : State holds the current state string.
+    #   Absent  : this Windows does not have the feature.
+    #   Unknown : the state could not be read; Reason says why.
+    # An unknown name makes Get-WindowsOptionalFeature return nothing without
+    # an error, but the cmdlet also drops the error code of a failed by-name
+    # query in the same way. An empty answer therefore counts as Absent only
+    # when the full feature list (which does report errors) lacks the name.
+    # $ListCache keeps that list, which takes seconds, for one pass over the
+    # rows. Use a new hashtable for each pass.
+    param([string]$FeatureName, [hashtable]$ListCache)
+
+    $result = [PSCustomObject]@{ Kind = 'Unknown'; State = $null; Reason = '' }
     try {
         $feat = Get-WindowsOptionalFeature -Online -FeatureName $FeatureName -ErrorAction Stop
-        return $feat.State.ToString()
+        if ($null -ne $feat) {
+            $result.State = $feat.State.ToString()
+            $result.Kind = 'Found'
+            return $result
+        }
     }
     catch {
-        return $null
+        $result.Reason = Format-QueryError $_
+        return $result
     }
+
+    if (-not $ListCache.ContainsKey('Names')) {
+        $ListCache.Names = @()
+        $ListCache.Reason = 'the feature list is empty'
+        try {
+            $ListCache.Names = @(Get-WindowsOptionalFeature -Online -ErrorAction Stop |
+                Where-Object { $_.FeatureName } | ForEach-Object { $_.FeatureName.Trim() })
+        }
+        catch {
+            $ListCache.Reason = "feature list: $(Format-QueryError $_)"
+        }
+    }
+
+    if ($ListCache.Names.Count -eq 0) {
+        $result.Reason = $ListCache.Reason
+    }
+    elseif ($ListCache.Names -contains $FeatureName.Trim()) {
+        # Also catches a CSV name with stray spaces around it.
+        $result.Reason = 'the feature is in the feature list, but the query by name returned nothing'
+    }
+    else {
+        $result.Kind = 'Absent'
+    }
+    return $result
 }
 
 function Test-FeatureStateApplied {
@@ -121,25 +167,35 @@ Write-Host "========================================" -ForegroundColor Yellow
 Write-Host ""
 
 $plans = @()
+$listCache = @{}
 foreach ($item in $enabledItems) {
     $action = if ($item.Action) { $item.Action.Trim() } else { '' }
 
     if ($action -ne 'Enable' -and $action -ne 'Disable') {
         $plans += [PSCustomObject]@{
             Item = $item; Action = $action; ResolvedSource = $null
-            SourceCheck = $null; State = $null
+            SourceCheck = $null; State = $null; Kind = 'NotQueried'; Reason = ''
             Marker = '[INVALID]'; MarkerColor = 'Red'
         }
         continue
     }
 
-    $state    = Get-FeatureStateSafely -FeatureName $item.FeatureName
+    $query    = Get-FeatureState -FeatureName $item.FeatureName -ListCache $listCache
+    $state    = $query.State
     $resolved = Resolve-FeatureSourcePath -Path $item.Source -ModuleRoot $PSScriptRoot
     $srcCheck = if ($resolved) { Test-FeatureSourcePath -ResolvedPath $resolved } else { $null }
 
     $marker = '[APPLY]'
     $markerColor = 'Yellow'
-    if ($null -eq $state) {
+    if ($query.Kind -eq 'Unknown') {
+        $marker = '[QUERY FAILED]'
+        $markerColor = 'Red'
+    }
+    elseif ($query.Kind -eq 'Absent' -and $action -eq 'Disable') {
+        $marker = '[NOT FOUND - SKIP]'
+        $markerColor = 'Yellow'
+    }
+    elseif ($query.Kind -eq 'Absent') {
         $marker = '[NOT FOUND]'
         $markerColor = 'Red'
     }
@@ -158,7 +214,7 @@ foreach ($item in $enabledItems) {
 
     $plans += [PSCustomObject]@{
         Item = $item; Action = $action; ResolvedSource = $resolved
-        SourceCheck = $srcCheck; State = $state
+        SourceCheck = $srcCheck; State = $state; Kind = $query.Kind; Reason = $query.Reason
         Marker = $marker; MarkerColor = $markerColor
     }
 }
@@ -169,7 +225,12 @@ foreach ($p in $plans) {
     Write-Host "  $($p.Marker) $displayName" -ForegroundColor $p.MarkerColor
     Write-Host "    Action  : $($p.Action)" -ForegroundColor DarkGray
     Write-Host "    Feature : $($item.FeatureName)" -ForegroundColor DarkGray
-    $stateText = if ($p.State) { $p.State } else { 'unknown (feature name not recognized)' }
+    $stateText = switch ($p.Kind) {
+        'Found'  { $p.State }
+        'Absent' { 'not found in this Windows (check the spelling of the name)' }
+        'Unknown' { "unknown ($($p.Reason))" }
+        default  { 'not queried' }
+    }
     Write-Host "    Current : $stateText" -ForegroundColor DarkGray
     if ($p.ResolvedSource) {
         $laRaw = if ($null -ne $item.PSObject.Properties['LimitAccess']) { $item.LimitAccess } else { '' }
@@ -206,6 +267,7 @@ Write-Host ""
 $successCount = 0
 $skipCount    = 0
 $failCount    = 0
+$absentNames  = @()
 
 foreach ($p in $plans) {
     $item = $p.Item
@@ -222,7 +284,22 @@ foreach ($p in $plans) {
         continue
     }
 
-    if ($null -eq $p.State) {
+    if ($p.Kind -eq 'Unknown') {
+        Show-Error "Could not read the state of $($item.FeatureName): $($p.Reason)"
+        $failCount++
+        Write-Host ""
+        continue
+    }
+
+    if ($p.Kind -eq 'Absent' -and $p.Action -eq 'Disable') {
+        Show-Skip "Not found in this Windows, nothing to disable: $($item.FeatureName) (check the spelling if this is unexpected)"
+        $absentNames += $item.FeatureName
+        $skipCount++
+        Write-Host ""
+        continue
+    }
+
+    if ($p.Kind -eq 'Absent') {
         Show-Error "Unknown feature: $($item.FeatureName)"
         $failCount++
         Write-Host ""
@@ -311,17 +388,34 @@ Write-Host ""
 
 $verifyPass = 0
 $verifyFail = 0
+$listCache  = @{}
 
 foreach ($p in $plans) {
     $item = $p.Item
     if ($p.Action -ne 'Enable' -and $p.Action -ne 'Disable') { continue }
 
     $displayName = if ($item.Description) { $item.Description } else { $item.FeatureName }
-    $current = Get-FeatureStateSafely -FeatureName $item.FeatureName
+    $query = Get-FeatureState -FeatureName $item.FeatureName -ListCache $listCache
+    $current = $query.State
 
-    if ($null -eq $current) {
-        Write-Host "  [VERIFY FAILED] $displayName (feature not found)" -ForegroundColor Red
+    if ($query.Kind -eq 'Unknown') {
+        Write-Host "  [VERIFY FAILED] $displayName (state unknown: $($query.Reason))" -ForegroundColor Red
         $verifyFail++
+        continue
+    }
+
+    if ($query.Kind -eq 'Absent') {
+        if ($p.Action -ne 'Disable') {
+            Write-Host "  [VERIFY FAILED] $displayName (feature not found)" -ForegroundColor Red
+            $verifyFail++
+        }
+        elseif ($p.Kind -eq 'Absent') {
+            Write-Host "  [NOT FOUND] $displayName (nothing to verify: $($item.FeatureName))" -ForegroundColor Gray
+        }
+        else {
+            Write-Host "  [VERIFIED] $displayName (no longer in this Windows)" -ForegroundColor Green
+            $verifyPass++
+        }
         continue
     }
 
@@ -336,10 +430,17 @@ foreach ($p in $plans) {
 }
 
 Write-Host ""
-$verified = ($verifyFail -eq 0 -and ($verifyPass + $verifyFail) -gt 0)
+$verified = ($verifyFail -eq 0 -and $verifyPass -gt 0)
+if (($verifyPass + $verifyFail) -eq 0 -and $failCount -eq 0) {
+    # Only features this Windows does not have: nothing was verified, and
+    # $false would stop the profile at the next __GATE__.
+    $verified = $null
+}
 
 # ========================================
 # Step 6: Aggregate and return result
 # ========================================
+$suffix = if ($absentNames.Count -gt 0) { "(not found, skipped: $($absentNames -join ', '))" } else { '' }
+
 return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount `
-    -Title "Windows Feature Configuration Results" -Verified $verified)
+    -Title "Windows Feature Configuration Results" -MessageSuffix $suffix -Verified $verified)
