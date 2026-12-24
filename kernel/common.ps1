@@ -3771,7 +3771,10 @@ function Save-ResumeState {
         # resume detection lands in P6.
         [ValidateSet('Linear','Flex')][string]$ExecutionMode = 'Linear',
         [int[]]$SelectedOrders = @(),
-        [hashtable]$ModuleStates = @{}
+        [hashtable]$ModuleStates = @{},
+        # Results exist that [Complete] has not finalized yet. The dashboard
+        # reopens with this value after the restart (Flex only).
+        [bool]$PendingFinalize = $false
     )
 
     # Snapshot all host environment variables
@@ -3853,12 +3856,13 @@ function Save-ResumeState {
     # v2 schema additions: only emit when caller declared Flex mode.
     # When ExecutionMode='Linear' (default) the output is byte-for-byte
     # compatible with pre-P4 v1 format (no schemaVersion / ExecutionMode
-    # / SelectedOrders / ModuleStates fields are written).
+    # / SelectedOrders / ModuleStates / PendingFinalize fields are written).
     if ($ExecutionMode -eq 'Flex') {
         $state['schemaVersion']  = 2
         $state['ExecutionMode']  = 'Flex'
         $state['SelectedOrders'] = @($SelectedOrders)
         $state['ModuleStates']   = $ModuleStates
+        $state['PendingFinalize'] = $PendingFinalize
     }
 
     $state | ConvertTo-Json -Depth 5 | Out-File -FilePath $script:ResumeStatePath -Encoding UTF8 -Force

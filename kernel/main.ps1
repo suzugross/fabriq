@@ -530,6 +530,8 @@ function Invoke-BatchExecution {
             # When ExecutionMode='Linear' (default) Save-ResumeState writes
             # v1 format; when 'Flex', it writes schemaVersion=2 with
             # SelectedOrders / ModuleStates pre-populated from the caller.
+            # PendingFinalize: this batch has not been finalized, even when
+            # nothing is left to run after the restart.
             Save-ResumeState -ProfilePath $ProfilePath `
                              -ProfileName $ProfileName `
                              -ResumeAfterOrder $module.Order `
@@ -537,7 +539,8 @@ function Invoke-BatchExecution {
                              -ProfileStartTime $ProfileStartTime `
                              -ExecutionMode $ExecutionMode `
                              -SelectedOrders $SelectedOrders `
-                             -ModuleStates $ModuleStates
+                             -ModuleStates $ModuleStates `
+                             -PendingFinalize $true
 
             # Register RunOnce
             if (-not (Register-FabriqRunOnce)) {
@@ -841,9 +844,9 @@ function Invoke-FlexProfileLoop {
         [Parameter(Mandatory)][string]$ProfileName,
         [Parameter(Mandatory)][array]$AllModules,
         # When set, the dashboard opens with the "PENDING FINALIZE" badge
-        # already visible. Used by the Flex resume entry point: when
-        # auto-continue ran a batch on resume, the operator returns to a
-        # dashboard that already needs [Complete] pressed.
+        # already visible. Used by the Flex resume entry point: results
+        # from before the restart (or from auto-continue) still need
+        # [Complete] pressed.
         [bool]$InitialPendingFinalize = $false
     )
 
@@ -1027,7 +1030,8 @@ function Invoke-FlexProfileLoop {
                     -CompletedModules   @() `
                     -ExecutionMode      'Flex' `
                     -SelectedOrders     @($flex.SelectedOrders) `
-                    -ModuleStates       $moduleStates
+                    -ModuleStates       $moduleStates `
+                    -PendingFinalize    $pendingFinalize
 
                 if (-not (Register-FabriqRunOnce)) {
                     Show-Error "Failed to register RunOnce; restart aborted"
@@ -1871,12 +1875,21 @@ if ($isResuming -and -not $isFlexResuming) {
 #   - $flexAutoContinue=true (AutoPilot mid-batch __RESTART__, countdown
 #     accepted): re-run the remaining checked subset unattended (preserves
 #     the unattended-execution contract for Profile-internal RESTART), then
-#     drop into the FlexProfile dashboard with PendingFinalize=$true so the
-#     operator returns to a flagged state.
+#     drop into the FlexProfile dashboard.
 #   - $flexAutoContinue=false (manual mode mid-batch / countdown aborted /
 #     [Restart Now] sentinel): no re-execution, dashboard reopens directly.
+# Every sub-path opens the dashboard with the PendingFinalize flag saved
+# before the restart, also when nothing is left to run.
 if ($isFlexResuming) {
-    $flexInitialPending = $false
+    # A state file of an older kernel has no flag. A mid-batch __RESTART__
+    # (ResumeAfterOrder >= 0) is always pending; for [Restart Now] (-1) the
+    # flag is unknown and stays off, as before.
+    $flexInitialPending = if ($null -ne $resumeState.PendingFinalize) {
+        [bool]$resumeState.PendingFinalize
+    }
+    else {
+        [int]$resumeState.ResumeAfterOrder -ge 0
+    }
 
     if ($flexAutoContinue) {
         # Auto-continue: build remaining set as
@@ -1970,9 +1983,7 @@ if ($isFlexResuming) {
     }
 
     # Both branches converge here: open the FlexProfile dashboard so the
-    # operator can review state and trigger finalize manually. Manual
-    # mode / countdown abort / [Restart Now] sentinel start with
-    # PendingFinalize=$false; auto-continue starts with $true.
+    # operator can review state and trigger finalize manually.
     Invoke-FlexProfileLoop `
         -ProfilePath            $resumeState.ProfilePath `
         -ProfileName            $resumeState.ProfileName `

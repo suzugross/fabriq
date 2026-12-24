@@ -205,6 +205,19 @@ Describe 'Invoke-BatchExecution' {
             $state.ResumeAfterOrder | Should -Be 20
         }
 
+        It 'a FlexProfile batch whose last row is the marker saves PendingFinalize=true' {
+            $mods = @((New-BatchModule -Order 10), (New-BatchModule -Order 20 -Restart))
+
+            Invoke-BatchExecution -SelectedModules $mods -AutoPilot `
+                -ProfilePath 'C:\profiles\test.csv' -ProfileName 'TestProfile' `
+                -FinalizeOnComplete:$false -ExecutionMode 'Flex' -SelectedOrders @(10, 20)
+
+            Should -Invoke Invoke-CountdownRestart -Exactly -Times 1
+            Should -Invoke Complete-ProfileExecution -Exactly -Times 0
+            $state = Get-Content $script:tmpResume -Raw | ConvertFrom-Json
+            $state.PendingFinalize | Should -BeExactly $true
+        }
+
         It 'on RunOnce failure: removes the resume state, records the Error, aborts the restart and STOPS (fail-closed) - post-reboot modules do not run' {
             Mock Register-FabriqRunOnce { $false }
             $mods = @(

@@ -64,6 +64,13 @@ Describe 'Save-ResumeState / Load-ResumeState' {
             $loaded.PSObject.Properties.Name | Should -Not -Contain 'ModuleStates'
         }
 
+        It 'never writes PendingFinalize, even when the caller passes it' {
+            Save-ResumeState -ProfilePath 'foo' -ProfileName 'foo' -ResumeAfterOrder 30 `
+                             -CompletedModules @() -PendingFinalize $true
+            $loaded = Get-Content $script:tmpStatePath -Raw | ConvertFrom-Json
+            $loaded.PSObject.Properties.Name | Should -Not -Contain 'PendingFinalize'
+        }
+
         It 'includes the core resume fields' {
             Save-ResumeState -ProfilePath 'C:\profiles\foo.csv' `
                              -ProfileName 'foo' `
@@ -168,6 +175,22 @@ Describe 'Save-ResumeState / Load-ResumeState' {
             $loaded.ProfilePath      | Should -Be 'C:\profiles\flex.csv'
             $loaded.SessionID        | Should -Be 'test-session-001'
             $loaded.HostEnvironment  | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    Context 'PendingFinalize (Flex)' {
+
+        It 'round-trips <Value> as a JSON boolean' -ForEach @(@{ Value = $true }, @{ Value = $false }) {
+            Save-ResumeState -ProfilePath 'foo' -ProfileName 'foo' -ResumeAfterOrder -1 `
+                             -CompletedModules @() -ExecutionMode 'Flex' -PendingFinalize $Value
+            (Load-ResumeState).PendingFinalize | Should -BeOfType [bool]
+            (Load-ResumeState).PendingFinalize | Should -Be $Value
+        }
+
+        It 'is $false when the caller does not say' {
+            Save-ResumeState -ProfilePath 'foo' -ProfileName 'foo' -ResumeAfterOrder -1 `
+                             -CompletedModules @() -ExecutionMode 'Flex'
+            (Load-ResumeState).PendingFinalize | Should -BeExactly $false
         }
     }
 

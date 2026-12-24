@@ -34,6 +34,14 @@
   `FabriqAutoLogon` を消す行を追加（パスワードが残っているときは印も残す）。
 
 ### Fixed
+- kernel/main.ps1 + kernel/common.ps1: **FlexProfile で最後に実行する行が `__RESTART__` のとき、再起動後に Complete の
+  押し忘れに気づけない問題**。赤い「PENDING FINALIZE」も、Back のときの確認も出なかった。完了待ちの印がメモリにしかなく、
+  再起動後に残りの行を実行したときだけ付け直していたため。印を `resume_state.json` に保存し、再開した画面をその値で開く。
+  - 再起動後の自動再開を Esc で中止したときと、完了待ちのまま [Restart Now] で再起動したときも、同じ原因で
+    消えていたため直した。何も実行していないときと Complete 済みのときは、これまでどおり出ない。
+  - 実行は AutoPilot、完了は手動のまま（自動で Complete しない）。Linear の状態ファイルは不変。旧版が書いた状態ファイルは、
+    `__RESTART__` によるものなら完了待ちとして開く。公開 API への影響なし（`KERNEL_API.md` §6 の内部実装）。
+  - テスト tests/kernel/FlexPendingFinalize.tests.ps1 を追加。
 - modules/standard/bitlocker_config (v1.2.0 → v1.3.0 / MINOR): **自動ロック解除が使えない状態でも Success になる問題**。
   `Enable-BitLockerAutoUnlock` の失敗が警告だけで成功に数えられ、鍵が実行したユーザー専用に保存されたとき
   （ほかのユーザーとサインイン前には開かない）も分からなかった。
