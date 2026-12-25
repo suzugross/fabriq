@@ -1,4 +1,4 @@
-# Fabriq ver3.7
+# Fabriq ver3.8
 
 **Manifeste du Surkitinisme**
 

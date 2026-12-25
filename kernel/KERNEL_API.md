@@ -1,6 +1,6 @@
 # Fabriq Kernel Public API
 
-**Current Kernel Version**: `3.7.1`（`kernel/KERNEL_VERSION` を真のソースとする。CLAUDE.md ルール J step 3 で sync 対象）
+**Current Kernel Version**: `3.8.0`（`kernel/KERNEL_VERSION` を真のソースとする。CLAUDE.md ルール J step 3 で sync 対象）
 
 このドキュメントで「公開 API」として宣言されている要素のみが、モジュールから依存してよいカーネル機能です。ここに記載されていない `common.ps1` 関数・グローバル変数・内部状態ファイルは**内部実装**であり、PATCH バージョンでも予告なく変更される可能性があります。
 
@@ -98,7 +98,7 @@
 |---|---|---|
 | `Invoke-CountdownRestart` | `[-Seconds <int>=5]`（**戻らない**） | カウントダウン表示後 `Restart-Computer -Force`。呼び出し後に制御が戻らない前提で使う（後続処理を書かない） |
 | `Invoke-CountdownSignout` | `[-Seconds <int>=7]`（**戻らない**） | カウントダウン表示後サインアウト（`ExitWindowsEx`）。transcript を閉じてから実行する |
-| `Clear-FabriqResumeState` | なし（bool 返却、since 3.8.0（予定）） | 再開用の `kernel/json/resume_state.json`（DPAPI で保護したパスフレーズ / PIN を含む）を削除し、消えたことを確かめる。消えた、またはもともと無いときだけ `$true`。確認できなければ理由を表示して `$false`（例外は投げない）。実行後にこの PC で再開してはいけないモジュール（Sysprep など）が、最後の操作の直前に呼ぶ。`$false` のときは先へ進まないこと。呼んだあとは `__RESTART__` からの再開ができなくなる |
+| `Clear-FabriqResumeState` | なし（bool 返却、since 3.8.0） | 再開用の `kernel/json/resume_state.json`（DPAPI で保護したパスフレーズ / PIN を含む）を削除し、消えたことを確かめる。消えた、またはもともと無いときだけ `$true`。確認できなければ理由を表示して `$false`（例外は投げない）。実行後にこの PC で再開してはいけないモジュール（Sysprep など）が、最後の操作の直前に呼ぶ。`$false` のときは先へ進まないこと。呼んだあとは `__RESTART__` からの再開ができなくなる |
 | `Remove-ZoneIdentifier` | `-Path <string>` | Mark of the Web（`Zone.Identifier` ADS）除去。ファイル単体／ディレクトリ木の両対応、best-effort（エラーは黙殺） |
 | `Capture-ScreenEvidence` | `-ModuleName <string> [-Status <string>]` | プライマリ画面の PNG を evidence の `auto_capture/` へ保存。kernel の自動撮影と同一関数で、モジュールから任意タイミングの追加撮影に使える。`SetProcessDPIAware` を呼ぶため**プロセスの DPI モードが不可逆に変わる**点に注意 |
 
@@ -169,7 +169,7 @@
 | `__RESTART__` | Windows 再起動 + RunOnce 経由で再開 |
 | `__REEXPLORER__` | Explorer 再起動 |
 | `__GATE__` | 前進バリア（**since kernel 3.6.0**）。直前ゲート〜本マーカの窓に `Error`/`Partial` または **Post-Apply Verification 失敗（`Verified=False`）** のモジュールが残る間、本マーカ以降の Order の実行を `Invoke-BatchExecution` が拒否する（動的評価）。FlexProfile では該当行をグレーアウト。窓が解消すると解除。`Verified=$null`（検証非対応）/`Pending`（未実行）はブロックしない（失敗を防ぐが省略は防がない） |
-| `__AUTO_to_<User>__` | `autologon_config` に User 指定で呼び出し。**since kernel 3.7.0**: 本行の `Segment` 列も通常行と同様に `_Segment` → `FABRIQ_SEGMENT` として伝播する（従来は黙って無視。マーカー先のモジュールが読む CSV に Segment を効かせるため）。`User` の値は kernel では解釈しない。**since kernel 3.8.0（予定）**: 設定は一回限りで、使用後の次の fabriq 起動時、または Complete のときに kernel が消す（未使用でも Complete で消える）。Complete 後の再起動で自動サインインさせる用途には使えない |
+| `__AUTO_to_<User>__` | `autologon_config` に User 指定で呼び出し。**since kernel 3.7.0**: 本行の `Segment` 列も通常行と同様に `_Segment` → `FABRIQ_SEGMENT` として伝播する（従来は黙って無視。マーカー先のモジュールが読む CSV に Segment を効かせるため）。`User` の値は kernel では解釈しない。**since kernel 3.8.0**: 設定は一回限りで、使用後の次の fabriq 起動時、または Complete のときに kernel が消す（未使用でも Complete で消える）。Complete 後の再起動で自動サインインさせる用途には使えない |
 
 ---
 
@@ -383,13 +383,15 @@ formal SemVer の出発点。以下すべて利用可能:
 - **§6 deprecated 撤去（内部 / API 影響なし）**: 3.4.0 で deprecated 宣言済みの旧 Status Monitor（`Show-MonitorFailureDialog` / `Start-StatusMonitor` / `Stop-StatusMonitor`、`kernel/ps1/status_monitor.ps1`、`kernel/ps1/art_display.ps1`）を予定どおり削除。後継は in-process Execution Toolbar（3.4.0〜）で機能損失なし
   - ※ `KERNEL_VERSION` 実ファイルの昇格はリリース指示時（現行 `3.4.1` 据置・本節は `[Unreleased]`）
 
-### 3.8.0（予定 — 次のリリース）
+### 3.8.0
 
 - **§1.10 `Clear-FabriqResumeState` 追加（後方互換 / MINOR）**: `resume_state.json` を削除し、消えたことを
   確かめて bool で返す。内部実装の `Remove-ResumeState`（失敗を見逃す）はモジュールから呼ばないこと。
   `sysprep_config` が本版を要求（`REQUIRES_KERNEL` 3.8.0）。古いカーネルでは、`sysprep_config` は何も配置せずに
   Error で止まる
-  - ※ `KERNEL_VERSION` 実ファイルの昇格はリリース指示時（現行 `3.7.1` 据置・本節は `[Unreleased]`）
+- **§4.2 `__AUTO_to_<User>__` は一回限り（MINOR）**: 使い終わった自動サインインの設定（平文パスワードを含む）を fabriq が消す。
+  プロファイルの最後に置き、Complete 後の再起動でサインインさせる使い方はできなくなる。カーネルと
+  `autologon_config`（1.3.0 以降）の両方が必要（`REQUIRES_KERNEL` は不変）
 
 ### 3.7.0
 

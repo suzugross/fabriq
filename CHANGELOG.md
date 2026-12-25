@@ -15,11 +15,13 @@
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-25
+
 ### Security
 - kernel/common.ps1 + modules/standard/sysprep_config (v1.4.0 → v1.5.0 / MINOR): **`__RESTART__` のあと Sysprep で終わる
   プロファイルで、`kernel/json/resume_state.json` がマスターイメージに残る問題**。DPAPI で保護したマスターパスフレーズと
   PIN を含むうえ、同じ PC で fabriq を開くと Sysprep まで自動で流れることがあった。
-  - 公開関数 `Clear-FabriqResumeState` を追加（`KERNEL_API.md` §1.10。次のリリースは MINOR 相当で 3.8.0 の予定）。
+  - 公開関数 `Clear-FabriqResumeState` を追加（`KERNEL_API.md` §1.10）。
     `sysprep_config` が Sysprep の起動直前に呼び、**消えたと確認できなければ Sysprep を実行せずに Error にする**。
   - Sysprep が失敗しても元に戻さない。エラー画面の Retry と FlexProfile の画面からのやり直しは、これまでどおりできる。
     失敗後に fabriq を閉じると、次は通常の起動になる。
@@ -37,7 +39,7 @@
   - **動作の変更**: プロファイルの最後に `__AUTO_to_<User>__` を置き、Complete 後の再起動でサインインさせる
     使い方はできなくなる。
   - kernel と `autologon_config` は両方を更新すること（片方だけでは消えない）。公開 API への影響は `KERNEL_API.md`
-    §4.2（次のリリースは MINOR 相当）。REQUIRES_KERNEL は不変。
+    §4.2。REQUIRES_KERNEL は不変。
   - テスト tests/kernel/AutoLogonCleanup.tests.ps1、tests/modules/autologon_config/CleanupMarker.tests.ps1 を追加。
 - kernel/main.ps1: Windows Update の `Clear-WindowsUpdateAutoLogon` が、消せなかったときも「cleared」と表示する問題を修正。
   上と同じ処理を使い、読み戻しで確かめる。
