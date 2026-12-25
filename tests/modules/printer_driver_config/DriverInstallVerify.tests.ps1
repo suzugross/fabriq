@@ -58,8 +58,9 @@ function Get-CimInstance {
     if ($ClassName -ne 'Win32_OperatingSystem') { throw "unexpected class $ClassName" }
     [PSCustomObject]@{ Version = '10.0.26300'; ProductType = 1; SuiteMask = 256 }
 }
-# 259: the package is already in the driver store.
-function pnputil { $global:LASTEXITCODE = 259 }
+# 259: the package is already in the driver store. A test can choose another code.
+$global:PnpExitCode = 259
+function pnputil { $global:LASTEXITCODE = $global:PnpExitCode }
 function Get-PrinterDriver {
     [CmdletBinding()] param([string]$Name)
     foreach ($d in @($global:Drivers)) { if (-not $Name -or $d -like $Name) { [PSCustomObject]@{ Name = $d } } }
@@ -82,9 +83,10 @@ $out = @(& $ModuleScript)
 '@
 
     # The INF on the PC offers "Driver A" and "Driver B". $Requested go to
-    # printer_driver_list.csv, $Installed are registered beforehand.
+    # printer_driver_list.csv, $Installed are registered beforehand. pnputil ends
+    # with $PnpExitCode; with -AddFails, Add-PrinterDriver refuses every driver.
     function Invoke-DriverInstall {
-        param([string[]]$Requested, [string[]]$Installed = @())
+        param([string[]]$Requested, [string[]]$Installed = @(), [int]$PnpExitCode = 259, [switch]$AddFails)
         $dir = Join-Path $script:Work ([guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType Directory -Path (Join-Path $dir 'INF\Model')
         Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'modules\standard\printer_driver_config\printer_driver_install.ps1') -Destination $dir
@@ -95,6 +97,8 @@ $out = @(& $ModuleScript)
         $lines = @('Enabled,TargetHost,DriverName,Description') + @($Requested | ForEach-Object { "1,,$_,Some description" })
         Set-Content -LiteralPath (Join-Path $dir 'printer_driver_list.csv') -Value $lines -Encoding Ascii
         $setup = @($Installed | ForEach-Object { "[void]`$global:Drivers.Add('$_')" })
+        $setup += "`$global:PnpExitCode = $PnpExitCode"
+        if ($AddFails) { $setup += "function Add-PrinterDriver { [CmdletBinding()] param([string]`$Name, [string]`$InfPath) throw 'refused by test' }" }
         $harness = Join-Path $dir 'harness.ps1'
         Set-Content -LiteralPath $harness -Encoding Ascii -Value (
             @($script:Isolation) + $script:KernelText + @($script:Stubs) + $setup + @($script:Run))
@@ -164,5 +168,36 @@ Describe 'printer_driver_install: names the INF offers' {
         $r.Status | Should -Be 'Success'
         $r.Verified | Should -BeTrue
         $r.Message | Should -Be 'Success: 1, Skip: 1, Fail: 0'
+    }
+}
+
+Describe 'printer_driver_install: pnputil exit codes' {
+
+    It 'treats 3010 as registered, and says that a restart is required' {
+        $r = Invoke-DriverInstall 'Driver A' -PnpExitCode 3010
+        $r.Status | Should -Be 'Success'
+        $r.Message | Should -Be 'Success: 1, Skip: 0, Fail: 0'
+        $r.Verified | Should -BeTrue
+        $r.Drivers | Should -Be @('Driver A')
+        $r.Screen | Should -Match '\[WARNING\] A system restart is required'
+    }
+
+    It 'still fails after 3010 when the driver cannot be added' {
+        $r = Invoke-DriverInstall 'Driver A' -PnpExitCode 3010 -AddFails
+        $r.Status | Should -Be 'Error'
+        $r.Verified | Should -Be $false
+    }
+
+    It 'does not ask for a restart after <Code>' -ForEach @(@{ Code = 0 }, @{ Code = 259 }) {
+        $r = Invoke-DriverInstall 'Driver A' -PnpExitCode $Code
+        $r.Status | Should -Be 'Success'
+        $r.Screen | Should -Not -Match 'restart is required'
+    }
+
+    It 'fails on any other code, without adding the driver' -ForEach @(@{ Code = 2 }, @{ Code = 5 }) {
+        $r = Invoke-DriverInstall 'Driver A' -PnpExitCode $Code
+        $r.Status | Should -Be 'Error'
+        $r.Verified | Should -Be $false
+        @($r.Drivers).Count | Should -Be 0
     }
 }
