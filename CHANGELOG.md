@@ -16,6 +16,17 @@
 ## [Unreleased]
 
 ### Security
+- kernel/common.ps1 + modules/standard/sysprep_config (v1.4.0 → v1.5.0 / MINOR): **`__RESTART__` のあと Sysprep で終わる
+  プロファイルで、`kernel/json/resume_state.json` がマスターイメージに残る問題**。DPAPI で保護したマスターパスフレーズと
+  PIN を含むうえ、同じ PC で fabriq を開くと Sysprep まで自動で流れることがあった。
+  - 公開関数 `Clear-FabriqResumeState` を追加（`KERNEL_API.md` §1.10。次のリリースは MINOR 相当で 3.8.0 の予定）。
+    `sysprep_config` が Sysprep の起動直前に呼び、**消えたと確認できなければ Sysprep を実行せずに Error にする**。
+  - Sysprep が失敗しても元に戻さない。エラー画面の Retry と FlexProfile の画面からのやり直しは、これまでどおりできる。
+    失敗後に fabriq を閉じると、次は通常の起動になる。
+  - **kernel と `sysprep_config` は両方を更新すること**（REQUIRES_KERNEL 3.7.0 → 3.8.0）。カーネルが古いと、何も配置せずに
+    Error で止まる。モジュールが古いと、ファイルは残る。
+  - **作成済みのイメージには効かない**。そこから展開した PC では、ファイルを手動で削除する。
+  - テスト tests/modules/sysprep_config/ResumeStateRemoval.tests.ps1 を追加し、既存の ResumeState と ResultCheck を拡張。
 - kernel/common.ps1 + kernel/main.ps1 + modules/standard/autologon_config (v1.2.0 → v1.3.0 / MINOR):
   **プロファイルの完了後も、自動サインインの平文パスワードがレジストリに残る問題**。Windows が `DefaultPassword` を
   消すのはサインインの次の起動のときで、再起動せずに終えると `AutoAdminLogon=1` とともに残っていた。

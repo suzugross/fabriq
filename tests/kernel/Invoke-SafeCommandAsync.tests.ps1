@@ -139,6 +139,46 @@ Describe 'Invoke-SafeCommandAsync' {
         }
     }
 
+    Context 'Clear-FabriqResumeState called by a module' {
+
+        # The default relative path of common.ps1 is used. $script: inside a
+        # kernel function means the scope of the calling module script, so
+        # only a real module run shows whether the function finds the file.
+        BeforeEach {
+            $script:stateFile = Join-Path $script:tmpRoot 'kernel\json\resume_state.json'
+            Set-Content -LiteralPath $script:stateFile -Value '{}'
+            $script:stub = New-AsyncStubModule -Name 'clearstate.ps1' -BodyLines @(
+                '$cleared = Clear-FabriqResumeState',
+                'return (New-ModuleResult -Status "Success" -Message "cleared=[$cleared]")'
+            )
+        }
+
+        It 'removes the real file from the <Path> path' -TestCases @(
+            @{ Path = 'async' }
+            @{ Path = 'sync' }
+        ) {
+            param($Path)
+            if ($Path -eq 'async') {
+                $result = Invoke-SafeCommandAsync -ScriptPath $script:stub -OperationName 'ClearState'
+            }
+            else {
+                $result = Invoke-SafeCommand -OperationName 'ClearState' -ScriptBlock { & $script:stub } -ContinueOnError
+            }
+            $result.Message | Should -Be 'cleared=[True]'
+            Test-Path -LiteralPath $script:stateFile | Should -BeFalse
+        }
+
+        It 'returns $false and keeps the file when it is in use' {
+            $lock = [System.IO.File]::Open($script:stateFile, 'Open', 'Read', 'None')
+            try {
+                $result = Invoke-SafeCommandAsync -ScriptPath $script:stub -OperationName 'ClearStateLocked'
+            }
+            finally { $lock.Dispose() }
+            $result.Message | Should -Be 'cleared=[False]'
+            Test-Path -LiteralPath $script:stateFile | Should -BeTrue
+        }
+    }
+
     Context 'interrupts' {
 
         It 'Skip flag stops the runspace and reports Error (self-skip: the child writes the flag)' {

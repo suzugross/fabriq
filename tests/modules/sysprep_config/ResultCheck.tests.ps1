@@ -36,6 +36,7 @@ function Show-Warning { param($Message) Write-Host "[WARNING] $Message" }
 function Show-Error   { param($Message) Write-Host "[ERROR] $Message" }
 function Show-Separator { }
 function Confirm-ModuleExecution { param($Message) return $null }
+function Clear-FabriqResumeState { return $true }
 function Resolve-ModuleDataPath { param($Path) return $Path }
 function Import-ModuleCsv {
     param($Path, [switch]$FilterEnabled, $RequiredColumns)
