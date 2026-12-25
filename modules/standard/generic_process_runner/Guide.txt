@@ -26,6 +26,7 @@ EXEパスと引数を指定して実行する用途全般に使用します。
                            機構として自動フィルタするため、モジュール側に
                            追加実装は不要。
   WaitProcessName    No    プロセス終了待機（後述）
+  Required           No    EXE がないときに失敗とするか（後述・列ごと省略可）
 
 ■ 各カラムの詳細
 
@@ -51,6 +52,7 @@ EXEパスと引数を指定して実行する用途全般に使用します。
 
   存在しないパスが指定された場合、実行前チェックで [NOT FOUND] と
   表示され、自動的にスキップされます。空欄の場合も同様です。
+  スキップでは困る行は Required を 1 にしてください（後述）。
 
 [WorkingDirectory] - 作業ディレクトリ
   プロセス実行時の作業ディレクトリを指定します。
@@ -126,18 +128,40 @@ EXEパスと引数を指定して実行する用途全般に使用します。
   - OfficeC2RClient.exe（Office更新）: 親が即終了し子プロセスで更新実行
   - ブートストラップ型インストーラ: 親が子を起動して終了するタイプ
 
+[Required] - EXE がないときの扱い
+  EXE が見つからない（ExecutablePath が空欄の場合を含む）行を、
+  スキップと失敗のどちらに数えるかを指定します。
+
+  設定値        挙動
+  ------------  -----------------------------------------------
+  (空欄・列なし) スキップして次の行へ進む
+  0             同上
+  1             失敗に数えて次の行へ進む（全体は Error か Partial）
+  それ以外      警告を表示し、1 と同じ扱い
+
+  Sysprep の前など、抜けたまま先へ進むと困る処理に 1 を指定します。
+  Enabled=0 の行と、Segment が合わない行は読み込まれないため、
+  Required=1 でも失敗になりません。
+
+  ※ 後ろのモジュールを確実に止めるには、プロファイルで本モジュールと
+    止めたいモジュールの間に __GATE__ を置いてください。ErrorMode が
+    skip の場合と、retry の回数を使い切った場合は、失敗を記録して
+    次のモジュールへ進みます。
+
 ■ CSV 記載例
 
-  Enabled,Description,ExecutablePath,Arguments,WorkingDirectory,TimeoutSec,SuccessCodes,NoNewWindow,Segment,WaitProcessName
-  1,Office Update,OfficeC2RClient.exe,/update user displaylevel=True,C:\Program Files\Common Files\Microsoft Shared\ClickToRun,0,0,0,,OfficeC2RClient
-  1,Hostname確認,C:\Windows\System32\hostname.exe,,,,0,1,,
-  1,環境変数パス,%SystemRoot%\System32\ipconfig.exe,/all,,,0,1,,
-  0,無効エントリ,dummy.exe,,,,0,0,,
+  Enabled,Description,ExecutablePath,Arguments,WorkingDirectory,TimeoutSec,SuccessCodes,NoNewWindow,Segment,WaitProcessName,Required
+  1,Office Update,OfficeC2RClient.exe,/update user displaylevel=True,C:\Program Files\Common Files\Microsoft Shared\ClickToRun,0,0,0,,OfficeC2RClient,0
+  1,Hostname確認,C:\Windows\System32\hostname.exe,,,,0,1,,,0
+  1,環境変数パス,%SystemRoot%\System32\ipconfig.exe,/all,,,0,1,,,0
+  1,必須の処理,installer\setup.exe,/quiet,,600,0,0,,,1
+  0,無効エントリ,dummy.exe,,,,0,0,,,0
 
 ■ 動作の流れ
 1. process_list.csv を読み込み、Enabled=1 のエントリを取得
 2. 各エントリの ExecutablePath を環境変数展開・パス解決し存在を検証
-3. 実行対象の一覧を表示（存在しない場合は [NOT FOUND] で警告）
+3. 実行対象の一覧を表示（存在しない場合は [NOT FOUND]、Required=1 の行は
+   [NOT FOUND - REQUIRED] で警告）
 4. 実行確認（Y/N）。AutoPilot モード時は自動的に Y
 5. 各エントリを順に処理:
    a. 起動する EXE の Mark of the Web（ダウンロードしたファイルに付く印）を解除
@@ -158,6 +182,10 @@ EXEパスと引数を指定して実行する用途全般に使用します。
   全エントリ失敗              → Error
   全エントリスキップ          → Skipped
 
+  EXE が見つからない行は、Required=1 なら失敗、それ以外はスキップに
+  数えます。成功とスキップだけなら全体は Success になるため、抜けては
+  困る行には Required=1 を指定してください。
+
 ■ AutoPilot
 AutoPilot モードでは確認をスキップして CSV の設定を自動適用します。
 
@@ -176,7 +204,7 @@ EXE では、EXE 側で多重起動防止や状態確認を行ってください
 ■ パス解決の優先順位
 ExecutablePath の解決は以下の順序で行われます。
 
-  1. 空欄なら [NOT FOUND] 扱いでスキップ
+  1. 空欄なら [NOT FOUND] 扱い（Required=1 なら失敗、それ以外はスキップ）
   2. 環境変数を展開（%SystemRoot% → C:\Windows 等）
   3. 絶対パスであればそのまま使用
   4. 相対パスの場合:
