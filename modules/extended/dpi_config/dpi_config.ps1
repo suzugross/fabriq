@@ -30,29 +30,45 @@ Write-Host ""
 # ========================================
 $script:PerMonitorBasePath = $hkcuInfo.PsDrivePath + '\Control Panel\Desktop\PerMonitorSettings'
 $script:GraphicsConfigPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration'
+$script:ScaleFactorsPath   = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\ScaleFactors'
 $HIVE_PATH = "$env:SystemDrive\Users\Default\ntuser.dat"
 $HIVE_KEY = "HKEY_USERS\Hive"
 
 # Supported scale values
 $script:SupportedScales = @(100, 125, 150, 175, 200)
 
+# Scale steps Windows knows. DpiValue is the number of steps from the
+# recommended scale of the display.
+$script:DpiSteps = @(100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)
+
 # ========================================
-# C# DPI Scale Resolver
+# C# Display Query (read-only)
 # ========================================
-# Uses DisplayConfig API to determine each monitor's
-# recommended DPI and compute correct relative DpiValue.
+# Returns the raw facts about every active display path. Choosing the
+# primary display, the registry key and the scale is done in PowerShell.
+#
+# The PerMonitorSettings key of a display is named "<monitor id>^<hash>".
+# Windows returns the monitor id for a target through the undocumented
+# device info type -7, so the key is looked up from the connected display
+# and never guessed from the key names that are left in the registry.
+#
 # Class name differs from dpi_api_config's NativeDpiHelper
 # to avoid type conflicts in the same session.
 # ========================================
-$dpiResolverSource = @"
+$displayQuerySource = @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-public class DpiScaleResolver {
+public class FabriqDpiDisplayQuery {
 
     public const int ERROR_SUCCESS = 0;
+    public const int ERROR_INVALID_PARAMETER = 87;
+    public const int ERROR_INSUFFICIENT_BUFFER = 122;
+    public const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+    public const uint MODE_INFO_TYPE_SOURCE = 1;
 
-    // --- Structures ---
+    // --- Structures (sizes must match wingdi.h, see StructLayout.tests.ps1) ---
     [StructLayout(LayoutKind.Sequential)]
     public struct LUID {
         public uint LowPart;
@@ -77,6 +93,8 @@ public class DpiScaleResolver {
         public uint scaling;
         public uint refreshRateNumerator;
         public uint refreshRateDenominator;
+        public uint scanLineOrdering;
+        public int targetAvailable;
         public uint statusFlags;
     }
 
@@ -87,13 +105,19 @@ public class DpiScaleResolver {
         public uint flags;
     }
 
+    // The union is declared as its source mode member plus padding.
     [StructLayout(LayoutKind.Sequential)]
     public struct DISPLAYCONFIG_MODE_INFO {
         public uint infoType;
         public uint id;
         public LUID adapterId;
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
-        public byte[] modeInfo;
+        public uint width;
+        public uint height;
+        public uint pixelFormat;
+        public int positionX;
+        public int positionY;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 28)]
+        public byte[] rest;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -126,151 +150,146 @@ public class DpiScaleResolver {
         public string monitorDevicePath;
     }
 
+    // --- Results ---
+    public class DisplayPath {
+        public string SourceKey;     // same value = same desktop image (duplicated)
+        public bool HasPosition;
+        public int X;
+        public int Y;
+        public int NameStatus;       // Win32 code of the monitor id query
+        public string MonitorId;
+        public string FriendlyName;
+        public int DpiStatus;        // Win32 code of the scale query
+        public int MinRel;
+        public int CurRel;
+        public int MaxRel;
+    }
+
+    public class QueryResult {
+        public int Status;
+        public DisplayPath[] Paths;
+    }
+
     // --- P/Invoke ---
     [DllImport("user32.dll")]
-    public static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
 
     [DllImport("user32.dll")]
-    public static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements, [Out] DISPLAYCONFIG_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements, [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray, IntPtr currentTopologyId);
+    private static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements, [Out] DISPLAYCONFIG_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements, [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray, IntPtr currentTopologyId);
 
     [DllImport("user32.dll")]
-    public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_GET requestPacket);
+    private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_GET requestPacket);
 
     [DllImport("user32.dll")]
-    public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_DEVICE_NAME requestPacket);
+    private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_DEVICE_NAME requestPacket);
 
-    // --- Constants ---
-    private static readonly int[] DpiVals = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(IntPtr requestPacket);
 
-    private static bool GetPaths(out DISPLAYCONFIG_PATH_INFO[] paths, out uint numPaths) {
+    private const int MonitorIdOffset = 20;
+    private const int MonitorIdChars = 260;
+    private const int MonitorIdBuffer = 4096;
+
+    private static int TryGetMonitorId(IntPtr buffer, int size, LUID adapterId, uint targetId, out string monitorId) {
+        monitorId = null;
+        Marshal.Copy(new byte[MonitorIdBuffer], 0, buffer, MonitorIdBuffer);
+        Marshal.WriteInt32(buffer, 0, -7);
+        Marshal.WriteInt32(buffer, 4, size);
+        Marshal.WriteInt32(buffer, 8, unchecked((int)adapterId.LowPart));
+        Marshal.WriteInt32(buffer, 12, adapterId.HighPart);
+        Marshal.WriteInt32(buffer, 16, unchecked((int)targetId));
+        int status = DisplayConfigGetDeviceInfo(buffer);
+        if (status == ERROR_SUCCESS) {
+            string text = Marshal.PtrToStringUni(new IntPtr(buffer.ToInt64() + MonitorIdOffset), MonitorIdChars);
+            int end = text.IndexOf('\0');
+            monitorId = (end >= 0) ? text.Substring(0, end) : text;
+        }
+        return status;
+    }
+
+    private static int GetMonitorId(LUID adapterId, uint targetId, out string monitorId) {
+        IntPtr buffer = Marshal.AllocHGlobal(MonitorIdBuffer);
+        try {
+            // 944 is the size Windows 11 26H2 accepts. The size is not
+            // documented, so other builds get the remaining candidates.
+            int status = TryGetMonitorId(buffer, 944, adapterId, targetId, out monitorId);
+            for (int size = 540; status == ERROR_INVALID_PARAMETER && size <= 2048; size += 4) {
+                status = TryGetMonitorId(buffer, size, adapterId, targetId, out monitorId);
+            }
+            return status;
+        }
+        finally {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    public static QueryResult Query() {
+        var result = new QueryResult();
+        result.Paths = new DisplayPath[0];
+
+        DISPLAYCONFIG_PATH_INFO[] paths = null;
+        DISPLAYCONFIG_MODE_INFO[] modes = null;
+        uint numPaths = 0;
         uint numModes = 0;
-        numPaths = 0;
-        paths = null;
-        uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
 
-        int status = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out numPaths, out numModes);
-        if (status != ERROR_SUCCESS) return false;
-
-        paths = new DISPLAYCONFIG_PATH_INFO[numPaths];
-        var modes = new DISPLAYCONFIG_MODE_INFO[numModes];
-
-        status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref numPaths, paths, ref numModes, modes, IntPtr.Zero);
-        return status == ERROR_SUCCESS;
-    }
-
-    public static int GetMonitorCount() {
-        DISPLAYCONFIG_PATH_INFO[] paths;
-        uint numPaths;
-        if (!GetPaths(out paths, out numPaths)) return 0;
-        return (int)numPaths;
-    }
-
-    public static int GetRecommendedDpiPercent(int monitorIndex) {
-        DISPLAYCONFIG_PATH_INFO[] paths;
-        uint numPaths;
-        if (!GetPaths(out paths, out numPaths)) return -1;
-        if (monitorIndex < 0 || monitorIndex >= numPaths) return -1;
-
-        var getPacket = new DISPLAYCONFIG_SOURCE_DPI_SCALE_GET();
-        getPacket.header.type = -3; // GET_DPI_SCALE
-        getPacket.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DPI_SCALE_GET));
-        getPacket.header.adapterId = paths[monitorIndex].sourceInfo.adapterId;
-        getPacket.header.id = paths[monitorIndex].sourceInfo.id;
-
-        int status = DisplayConfigGetDeviceInfo(ref getPacket);
-        if (status != ERROR_SUCCESS) return -1;
-
-        int recommendedIdx = Math.Abs(getPacket.minScaleRel);
-        if (recommendedIdx >= 0 && recommendedIdx < DpiVals.Length) {
-            return DpiVals[recommendedIdx];
+        // The configuration can change between the two calls
+        for (int attempt = 0; attempt < 3; attempt++) {
+            result.Status = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out numPaths, out numModes);
+            if (result.Status != ERROR_SUCCESS) return result;
+            paths = new DISPLAYCONFIG_PATH_INFO[numPaths];
+            modes = new DISPLAYCONFIG_MODE_INFO[numModes];
+            result.Status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref numPaths, paths, ref numModes, modes, IntPtr.Zero);
+            if (result.Status != ERROR_INSUFFICIENT_BUFFER) break;
         }
-        return -1;
-    }
+        if (result.Status != ERROR_SUCCESS) return result;
 
-    public static string GetMonitorHardwareId(int monitorIndex) {
-        DISPLAYCONFIG_PATH_INFO[] paths;
-        uint numPaths;
-        if (!GetPaths(out paths, out numPaths)) return null;
-        if (monitorIndex < 0 || monitorIndex >= numPaths) return null;
+        var list = new List<DisplayPath>();
+        for (uint i = 0; i < numPaths; i++) {
+            var source = paths[i].sourceInfo;
+            var target = paths[i].targetInfo;
+            var item = new DisplayPath();
+            item.SourceKey = source.adapterId.HighPart + ":" + source.adapterId.LowPart + ":" + source.id;
 
-        var namePacket = new DISPLAYCONFIG_TARGET_DEVICE_NAME();
-        namePacket.header.type = 2; // DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME
-        namePacket.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_DEVICE_NAME));
-        namePacket.header.adapterId = paths[monitorIndex].targetInfo.adapterId;
-        namePacket.header.id = paths[monitorIndex].targetInfo.id;
+            if (source.modeInfoIdx < numModes && modes[source.modeInfoIdx].infoType == MODE_INFO_TYPE_SOURCE) {
+                item.HasPosition = true;
+                item.X = modes[source.modeInfoIdx].positionX;
+                item.Y = modes[source.modeInfoIdx].positionY;
+            }
 
-        int status = DisplayConfigGetDeviceInfo(ref namePacket);
-        if (status != ERROR_SUCCESS) return null;
+            item.NameStatus = GetMonitorId(target.adapterId, target.id, out item.MonitorId);
 
-        if (string.IsNullOrEmpty(namePacket.monitorDevicePath)) return null;
+            var name = new DISPLAYCONFIG_TARGET_DEVICE_NAME();
+            name.header.type = 2; // DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME
+            name.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_DEVICE_NAME));
+            name.header.adapterId = target.adapterId;
+            name.header.id = target.id;
+            if (DisplayConfigGetDeviceInfo(ref name) == ERROR_SUCCESS) item.FriendlyName = name.monitorFriendlyDeviceName;
 
-        // Device path format: \\?\DISPLAY#CMN14D4#5&xxx&0&UID256#{guid}
-        string[] parts = namePacket.monitorDevicePath.Split(new char[] { '#' });
-        if (parts.Length >= 3) return parts[1];
-        return null;
-    }
+            var scale = new DISPLAYCONFIG_SOURCE_DPI_SCALE_GET();
+            scale.header.type = -3; // GET_DPI_SCALE
+            scale.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DPI_SCALE_GET));
+            scale.header.adapterId = source.adapterId;
+            scale.header.id = source.id;
+            item.DpiStatus = DisplayConfigGetDeviceInfo(ref scale);
+            item.MinRel = scale.minScaleRel;
+            item.CurRel = scale.curScaleRel;
+            item.MaxRel = scale.maxScaleRel;
 
-    public static int ComputeDpiValue(int recommendedPercent, int targetPercent) {
-        int recIdx = -1;
-        int targetIdx = -1;
-        for (int i = 0; i < DpiVals.Length; i++) {
-            if (DpiVals[i] == recommendedPercent) recIdx = i;
-            if (DpiVals[i] == targetPercent) targetIdx = i;
+            list.Add(item);
         }
-        if (recIdx < 0 || targetIdx < 0) return int.MinValue;
-        return targetIdx - recIdx;
-    }
-
-    public static int ComputePercent(int recommendedPercent, int dpiValue) {
-        int recIdx = -1;
-        for (int i = 0; i < DpiVals.Length; i++) {
-            if (DpiVals[i] == recommendedPercent) { recIdx = i; break; }
-        }
-        if (recIdx < 0) return -1;
-        int idx = recIdx + dpiValue;
-        if (idx >= 0 && idx < DpiVals.Length) return DpiVals[idx];
-        return -1;
+        result.Paths = list.ToArray();
+        return result;
     }
 }
 "@
 
-$script:DpiResolverAvailable = $false
-try {
-    Add-Type -TypeDefinition $dpiResolverSource -Language CSharp -ErrorAction SilentlyContinue
-    $script:DpiResolverAvailable = $true
-}
-catch {
-    # Type may already be loaded from a previous run
+if (-not ('FabriqDpiDisplayQuery' -as [type])) {
     try {
-        $null = [DpiScaleResolver]::GetMonitorCount()
-        $script:DpiResolverAvailable = $true
+        Add-Type -TypeDefinition $displayQuerySource -Language CSharp -ErrorAction Stop
     }
     catch {
-        Show-Warning "DpiScaleResolver compilation failed. Using fallback (150% recommended assumed)."
-    }
-}
-
-# ========================================
-# Build Monitor Recommended DPI Map
-# ========================================
-# Maps HardwareID prefix -> Recommended DPI percent
-$script:MonitorRecommendedMap = @{}
-$script:FallbackRecommended = 150
-
-if ($script:DpiResolverAvailable) {
-    try {
-        $monCount = [DpiScaleResolver]::GetMonitorCount()
-        for ($i = 0; $i -lt $monCount; $i++) {
-            $hwId = [DpiScaleResolver]::GetMonitorHardwareId($i)
-            $rec  = [DpiScaleResolver]::GetRecommendedDpiPercent($i)
-            if ($hwId -and $rec -gt 0) {
-                $script:MonitorRecommendedMap[$hwId] = $rec
-                Show-Info "Monitor[$i] $hwId : Recommended ${rec}%"
-            }
-        }
-    }
-    catch {
-        Show-Warning "Monitor enumeration failed: $($_.Exception.Message)"
+        Show-Error "Failed to compile FabriqDpiDisplayQuery: $($_.Exception.Message)"
+        return (New-ModuleResult -Status "Error" -Message "C# compilation failed")
     }
 }
 
@@ -278,54 +297,117 @@ if ($script:DpiResolverAvailable) {
 # Helper Functions
 # ========================================
 
-function Get-RecommendedPercent {
-    param([string]$HardwareID)
-    if ($script:MonitorRecommendedMap.Count -gt 0 -and $HardwareID) {
-        foreach ($key in $script:MonitorRecommendedMap.Keys) {
-            if ($HardwareID -like "$key*" -or $key -like "$HardwareID*") {
-                return $script:MonitorRecommendedMap[$key]
-            }
-        }
-    }
-    return $script:FallbackRecommended
+# Nobody answers a prompt in these modes (same condition as Wait-KeyPress)
+function Test-UnattendedRun {
+    return [bool]($global:AutoPilotMode -or $global:AutoConfirmMode)
 }
 
+# Names of the registry keys that belong to one monitor id. The part before
+# the last '^' must be the whole id: a key left by another display, or one
+# that stands for a set of displays, does not match.
+function Find-DisplayKeyNames {
+    param([string]$MonitorId)
+    $names = @{}
+    foreach ($base in @($script:PerMonitorBasePath, $script:ScaleFactorsPath, $script:GraphicsConfigPath)) {
+        if (-not (Test-Path $base)) { continue }
+        foreach ($key in @(Get-ChildItem $base -ErrorAction SilentlyContinue)) {
+            $name = [string]$key.PSChildName
+            $pos = $name.LastIndexOf('^')
+            if ($pos -gt 0 -and $name.Substring(0, $pos) -eq $MonitorId) { $names[$name] = $true }
+        }
+    }
+    return @($names.Keys)
+}
+
+# Every connected display with its registry key and recommended scale.
+# Problem is empty only when both are known; nothing is written otherwise.
+function Get-ConnectedDisplays {
+    $query = [FabriqDpiDisplayQuery]::Query()
+    if ($query.Status -ne 0) {
+        return [PSCustomObject]@{ Displays = @(); Problem = "the connected displays could not be read (code $($query.Status))" }
+    }
+    $paths = @($query.Paths)
+    if ($paths.Count -eq 0) {
+        return [PSCustomObject]@{ Displays = @(); Problem = "Windows reports no connected display" }
+    }
+
+    $displays = @()
+    foreach ($p in $paths) {
+        $sameImage = @($paths | Where-Object {
+            $_.SourceKey -eq $p.SourceKey -or
+            ($p.HasPosition -and $_.HasPosition -and $_.X -eq $p.X -and $_.Y -eq $p.Y)
+        })
+        $sameId = @($paths | Where-Object { $_.MonitorId -and $_.MonitorId -eq $p.MonitorId })
+
+        $keyName = $null
+        $recommended = $null
+        $problem = ""
+        if ($p.NameStatus -ne 0 -or [string]::IsNullOrWhiteSpace($p.MonitorId)) {
+            $problem = "Windows did not return the display id (code $($p.NameStatus))"
+        }
+        elseif ($sameImage.Count -gt 1) {
+            $problem = "the display is duplicated; extend the displays or connect only one"
+        }
+        elseif ($sameId.Count -gt 1) {
+            $problem = "connected displays share the id '$($p.MonitorId)'"
+        }
+        else {
+            $keys = @(Find-DisplayKeyNames -MonitorId $p.MonitorId)
+            if ($keys.Count -eq 1) { $keyName = $keys[0] }
+            elseif ($keys.Count -eq 0) { $problem = "no registry key found for '$($p.MonitorId)'" }
+            else { $problem = "$($keys.Count) different registry keys found for '$($p.MonitorId)'" }
+        }
+
+        # The lowest scale is 100%, so minScaleRel is the distance from the
+        # recommended scale down to 100%.
+        if ($p.DpiStatus -eq 0 -and $p.MinRel -le 0 -and (-$p.MinRel) -lt $script:DpiSteps.Count) {
+            $recommended = $script:DpiSteps[-$p.MinRel]
+        }
+        elseif (-not $problem) {
+            $problem = "the recommended scale could not be read (code $($p.DpiStatus))"
+        }
+
+        $displays += [PSCustomObject]@{
+            MonitorId    = [string]$p.MonitorId
+            FriendlyName = [string]$p.FriendlyName
+            IsPrimary    = [bool]($p.HasPosition -and $p.X -eq 0 -and $p.Y -eq 0)
+            KeyName      = $keyName
+            Recommended  = $recommended
+            MinRel       = $p.MinRel
+            MaxRel       = $p.MaxRel
+            Problem      = $problem
+        }
+    }
+    return [PSCustomObject]@{ Displays = $displays; Problem = "" }
+}
+
+# DpiValue (steps from the recommended scale) for a scale on one display.
 function Get-DpiValueForScale {
     param(
         [int]$ScalePercent,
-        [string]$HardwareID = ""
+        $Display
     )
-    $rec = Get-RecommendedPercent -HardwareID $HardwareID
-    if ($script:DpiResolverAvailable) {
-        $val = [DpiScaleResolver]::ComputeDpiValue($rec, $ScalePercent)
-        if ($val -ne [int]::MinValue) { return $val }
+    $offset = [Array]::IndexOf($script:DpiSteps, $ScalePercent) - [Array]::IndexOf($script:DpiSteps, [int]$Display.Recommended)
+    if ($offset -lt $Display.MinRel -or $offset -gt $Display.MaxRel) {
+        $highest = Convert-DpiToPercent -DpiValue $Display.MaxRel -Recommended $Display.Recommended
+        return [PSCustomObject]@{
+            DpiValue = $null
+            Problem  = "$ScalePercent% is not available at the current resolution (up to $highest%); set the resolution first"
+        }
     }
-    # Fallback: manual calculation
-    $dpiVals = @(100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)
-    $recIdx = [Array]::IndexOf($dpiVals, $rec)
-    $targetIdx = [Array]::IndexOf($dpiVals, $ScalePercent)
-    if ($recIdx -ge 0 -and $targetIdx -ge 0) { return ($targetIdx - $recIdx) }
-    return $null
+    return [PSCustomObject]@{ DpiValue = $offset; Problem = "" }
 }
 
+# Scale percent for a stored DpiValue, or $null when it is outside the steps.
 function Convert-DpiToPercent {
     param(
         [int]$DpiValue,
-        [string]$HardwareID = ""
+        [int]$Recommended
     )
-    $rec = Get-RecommendedPercent -HardwareID $HardwareID
-    if ($script:DpiResolverAvailable) {
-        $percent = [DpiScaleResolver]::ComputePercent($rec, $DpiValue)
-        if ($percent -gt 0) { return "${percent}%" }
-    }
-    # Fallback: manual calculation
-    $dpiVals = @(100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)
-    $recIdx = [Array]::IndexOf($dpiVals, $rec)
-    if ($recIdx -ge 0) {
-        $idx = $recIdx + $DpiValue
-        if ($idx -ge 0 -and $idx -lt $dpiVals.Length) { return "$($dpiVals[$idx])%" }
-    }
-    return "Unknown($DpiValue)"
+    $recIdx = [Array]::IndexOf($script:DpiSteps, $Recommended)
+    $idx = $recIdx + $DpiValue
+    if ($recIdx -lt 0 -or $idx -lt 0 -or $idx -ge $script:DpiSteps.Count) { return $null }
+    return $script:DpiSteps[$idx]
 }
 
 function Get-CurrentDpiValue {
@@ -346,82 +428,36 @@ function Get-CurrentDpiValue {
     }
 }
 
-function Find-PerMonitorKeys {
-    param(
-        [string]$HardwareID,
-        [string]$BasePath = $script:PerMonitorBasePath
-    )
-    if (-not (Test-Path $BasePath)) { return @() }
-    $allKeys = Get-ChildItem $BasePath -ErrorAction SilentlyContinue
-    if (-not $allKeys) { return @() }
-
-    if ([string]::IsNullOrWhiteSpace($HardwareID)) {
-        return @($allKeys)
-    }
-    return @($allKeys | Where-Object { $_.PSChildName -like "$HardwareID*" })
-}
-
-function Find-DisplayKeyNames {
-    param([string]$HardwareID)
-    if (-not (Test-Path $script:GraphicsConfigPath)) { return @() }
-    $allKeys = Get-ChildItem $script:GraphicsConfigPath -ErrorAction SilentlyContinue
-    if (-not $allKeys) { return @() }
-
-    if ([string]::IsNullOrWhiteSpace($HardwareID)) {
-        return @($allKeys | ForEach-Object { $_.PSChildName })
-    }
-    return @($allKeys | Where-Object { $_.PSChildName -like "$HardwareID*" } |
-             ForEach-Object { $_.PSChildName })
+function Get-CurrentPercentText {
+    param($Display)
+    $val = Get-CurrentDpiValue -KeyPath (Join-Path $script:PerMonitorBasePath $Display.KeyName)
+    if ($null -eq $val) { return "Not set" }
+    $percent = Convert-DpiToPercent -DpiValue $val -Recommended $Display.Recommended
+    if ($null -eq $percent) { return "Unknown($val)" }
+    return "$percent%"
 }
 
 function Select-DisplayInteractive {
-    param([string]$Description)
+    param(
+        [object[]]$Displays,
+        [string]$Description
+    )
 
-    # Collect displays from PerMonitorSettings + GraphicsDrivers
-    $pmKeys = Find-PerMonitorKeys -HardwareID ""
-    $gdKeyNames = Find-DisplayKeyNames -HardwareID ""
-
-    $allDisplays = @()
-    $seenNames = @{}
-
-    foreach ($k in $pmKeys) {
-        $path = Join-Path $script:PerMonitorBasePath $k.PSChildName
-        $val = Get-CurrentDpiValue -KeyPath $path
-        $currentStr = if ($null -ne $val) { Convert-DpiToPercent -DpiValue $val -HardwareID $k.PSChildName } else { "Not set" }
-        $allDisplays += [PSCustomObject]@{
-            Name       = $k.PSChildName
-            Source     = "PerMonitorSettings"
-            CurrentDpi = $currentStr
-        }
-        $seenNames[$k.PSChildName] = $true
-    }
-
-    foreach ($name in $gdKeyNames) {
-        if (-not $seenNames.ContainsKey($name)) {
-            $allDisplays += [PSCustomObject]@{
-                Name       = $name
-                Source     = "GraphicsDrivers"
-                CurrentDpi = "Not set"
-            }
-        }
-    }
-
-    if ($allDisplays.Count -eq 0) {
-        Show-Error "No display keys found in registry"
-        return $null
-    }
+    if (Test-UnattendedRun) { return $null }
 
     Write-Host ""
     Show-Separator
-    Write-Host "Available Displays" -ForegroundColor Cyan
+    Write-Host "Connected Displays" -ForegroundColor Cyan
     Show-Separator
     Write-Host ""
 
     $idx = 0
-    foreach ($d in $allDisplays) {
+    foreach ($d in $Displays) {
         $idx++
-        Write-Host "[$idx] $($d.Name)" -ForegroundColor White
-        Write-Host "    Current DPI: $($d.CurrentDpi) ($($d.Source))" -ForegroundColor Gray
+        $primaryMark = if ($d.IsPrimary) { " (Primary)" } else { "" }
+        Write-Host "[$idx] $($d.KeyName)$primaryMark" -ForegroundColor White
+        if ($d.FriendlyName) { Write-Host "    Name: $($d.FriendlyName)" -ForegroundColor Gray }
+        Write-Host "    Current: $(Get-CurrentPercentText -Display $d) | Recommended: $($d.Recommended)%" -ForegroundColor Gray
         Write-Host ""
     }
 
@@ -437,26 +473,28 @@ function Select-DisplayInteractive {
         return $null
     }
 
-    if ($selNum -le 0 -or $selNum -gt $allDisplays.Count) {
+    if ($selNum -le 0 -or $selNum -gt $Displays.Count) {
         Show-Info "Skipped"
         return $null
     }
 
-    return $allDisplays[$selNum - 1].Name
+    return $Displays[$selNum - 1]
 }
 
 function Select-ScaleInteractive {
-    param([string]$HardwareID = "")
+    param($Display)
 
-    $recPercent = Get-RecommendedPercent -HardwareID $HardwareID
+    if (Test-UnattendedRun) { return $null }
 
     Write-Host ""
-    Write-Host "Available Scale Settings:" -ForegroundColor Cyan
-    $scaleOptions = @(100, 125, 150, 175, 200)
+    Write-Host "Available Scale Settings: $($Display.KeyName)" -ForegroundColor Cyan
     $idx = 0
-    foreach ($s in $scaleOptions) {
+    foreach ($s in $script:SupportedScales) {
         $idx++
-        if ($s -eq $recPercent) {
+        if ((Get-DpiValueForScale -ScalePercent $s -Display $Display).Problem) {
+            Write-Host "  [$idx] ${s}% (Not available at the current resolution)" -ForegroundColor DarkGray
+        }
+        elseif ($s -eq $Display.Recommended) {
             Write-Host "  [$idx] ${s}% (Recommended)" -ForegroundColor Green
         }
         else {
@@ -472,12 +510,38 @@ function Select-ScaleInteractive {
         return $null
     }
 
-    if ($selNum -le 0 -or $selNum -gt $scaleOptions.Count) {
+    if ($selNum -le 0 -or $selNum -gt $script:SupportedScales.Count) {
         Show-Info "Skipped"
         return $null
     }
 
-    return $scaleOptions[$selNum - 1]
+    return $script:SupportedScales[$selNum - 1]
+}
+
+# Checks the stored values against the CSV scale with a new display query, so
+# that a wrong key or a wrong recommended scale is not confirmed by itself.
+# Returns the reason when they do not agree, or an empty string.
+function Get-ScaleMismatch {
+    param(
+        $Display,
+        [int]$ScalePercent,
+        [bool]$HiveLoaded
+    )
+    $now = @((Get-ConnectedDisplays).Displays | Where-Object { $_.KeyName -and $_.KeyName -eq $Display.KeyName })
+    if ($now.Count -ne 1) { return "the display is no longer found" }
+    if ($now[0].Problem) { return $now[0].Problem }
+    if ($now[0].Recommended -ne $Display.Recommended) {
+        return "the recommended scale changed from $($Display.Recommended)% to $($now[0].Recommended)%"
+    }
+
+    $keyPaths = @((Join-Path $script:PerMonitorBasePath $Display.KeyName))
+    if ($HiveLoaded) { $keyPaths += "HKU:\Hive\Control Panel\Desktop\PerMonitorSettings\$($Display.KeyName)" }
+    foreach ($path in $keyPaths) {
+        $val = Get-CurrentDpiValue -KeyPath $path
+        $percent = if ($null -eq $val) { $null } else { Convert-DpiToPercent -DpiValue $val -Recommended $now[0].Recommended }
+        if ($percent -ne $ScalePercent) { return "DpiValue '$val' in $path is not $ScalePercent%" }
+    }
+    return ""
 }
 
 function Write-DpiValue {
@@ -591,11 +655,11 @@ foreach ($item in $items) {
 
     $spNum = 0
     if (-not [int]::TryParse($sp, [ref]$spNum)) {
-        Show-Warning "Invalid ScalePercent for '$($item.Description)': '$sp' — skipping"
+        Show-Warning "Invalid ScalePercent for '$($item.Description)': '$sp' - skipping"
         continue
     }
     if ($spNum -notin $script:SupportedScales) {
-        Show-Warning "Unsupported ScalePercent '$spNum' for '$($item.Description)' (valid: $($script:SupportedScales -join ',')) — skipping"
+        Show-Warning "Unsupported ScalePercent '$spNum' for '$($item.Description)' (valid: $($script:SupportedScales -join ',')) - skipping"
         continue
     }
     $validItems += $item
@@ -610,73 +674,87 @@ if ($validItems.Count -eq 0) {
 # ========================================
 # Resolve Display Targets
 # ========================================
+$connected = Get-ConnectedDisplays
+$usableDisplays = @($connected.Displays | Where-Object { -not $_.Problem })
+$unattended = Test-UnattendedRun
+
+if ($connected.Problem) { Show-Warning "Display query: $($connected.Problem)" }
+foreach ($d in $connected.Displays) {
+    $primaryMark = if ($d.IsPrimary) { " (Primary)" } else { "" }
+    if ($d.Problem) { Show-Warning "Display$primaryMark '$($d.MonitorId)': $($d.Problem)" }
+    else { Show-Info "Display$primaryMark $($d.KeyName): recommended $($d.Recommended)%" }
+}
+Write-Host ""
+
+# One target per display. State: Ready / Ask (operator selects during the
+# apply phase) / Fail (Problem says why; nothing is written).
 $targets = @()
 
 foreach ($item in $validItems) {
     $hwId = $item.HardwareID.Trim()
     $sp = $item.ScalePercent.Trim()
 
-    $interactiveScale = [string]::IsNullOrWhiteSpace($sp)
+    $rowDisplays = @()
+    $problem = ""
+    $askDisplay = $false
 
-    if ([string]::IsNullOrWhiteSpace($hwId)) {
-        $targets += [PSCustomObject]@{
-            Item               = $item
-            MatchedKeyNames    = @()
-            InteractiveDisplay = $true
-            InteractiveScale   = $interactiveScale
-        }
-    }
-    elseif ($hwId -eq "AUTO") {
-        # Auto-detect: PerMonitorSettings first, then GraphicsDrivers fallback
-        $pmKeys = Find-PerMonitorKeys -HardwareID ""
-        $allKeyNames = @($pmKeys | ForEach-Object { $_.PSChildName })
-        if ($allKeyNames.Count -eq 0) {
-            $allKeyNames = Find-DisplayKeyNames -HardwareID ""
-        }
-
-        if ($allKeyNames.Count -eq 0) {
-            Show-Warning "AUTO: No display keys found for '$($item.Description)' — falling back to Interactive mode"
-            $targets += [PSCustomObject]@{
-                Item               = $item
-                MatchedKeyNames    = @()
-                InteractiveDisplay = $true
-                InteractiveScale   = $interactiveScale
-            }
-        }
-        elseif ($allKeyNames.Count -eq 1) {
-            Show-Info "AUTO: Single display detected — '$($allKeyNames[0])'"
-            $targets += [PSCustomObject]@{
-                Item               = $item
-                MatchedKeyNames    = $allKeyNames
-                InteractiveDisplay = $false
-                InteractiveScale   = $interactiveScale
-            }
+    if ([string]::IsNullOrWhiteSpace($hwId) -or $hwId -eq "AUTO") {
+        if ($hwId -eq "AUTO") {
+            $primary = @($connected.Displays | Where-Object { $_.IsPrimary })
+            if ($primary.Count -eq 1 -and -not $primary[0].Problem) { $rowDisplays = $primary }
+            elseif ($primary.Count -gt 0) { $problem = $primary[0].Problem }
+            elseif ($connected.Problem) { $problem = $connected.Problem }
+            else { $problem = "the primary display could not be determined" }
         }
         else {
-            Show-Info "AUTO: Multiple displays detected ($($allKeyNames.Count)) — falling back to Interactive mode"
-            $targets += [PSCustomObject]@{
-                Item               = $item
-                MatchedKeyNames    = @()
-                InteractiveDisplay = $true
-                InteractiveScale   = $interactiveScale
-            }
+            $problem = "HardwareID is blank and nobody can select a display in this run"
+        }
+
+        # Undecided: the operator selects, unless nobody is there to do it
+        if ($rowDisplays.Count -eq 0 -and -not $unattended) {
+            if ($usableDisplays.Count -gt 0) { $askDisplay = $true; $problem = "" }
+            elseif ($connected.Problem) { $problem = $connected.Problem }
+            else { $problem = "no connected display can be configured" }
         }
     }
     else {
-        # Search PerMonitorSettings first
-        $pmMatched = Find-PerMonitorKeys -HardwareID $hwId
-        $matchedNames = @($pmMatched | ForEach-Object { $_.PSChildName })
+        # Prefix match on connected displays only. Keys of displays that are
+        # not connected stay untouched: their recommended scale is unknown.
+        $matched = @($connected.Displays | Where-Object {
+            $_.KeyName -like "$hwId*" -or
+            (-not $_.KeyName -and $_.MonitorId -and ($_.MonitorId -like "$hwId*" -or $hwId -like "$($_.MonitorId)^*"))
+        })
+        $undecided = @($matched | Where-Object { $_.Problem })
+        if ($undecided.Count -gt 0) { $problem = $undecided[0].Problem }
+        elseif ($matched.Count -gt 0) { $rowDisplays = $matched }
+        elseif ($connected.Problem) { $problem = $connected.Problem }
+        else { $problem = "no connected display matches '$hwId'" }
+    }
 
-        # Fallback: search GraphicsDrivers\Configuration
-        if ($matchedNames.Count -eq 0) {
-            $matchedNames = Find-DisplayKeyNames -HardwareID $hwId
-        }
+    $askScale = [string]::IsNullOrWhiteSpace($sp)
+    if ($askScale -and $unattended -and -not $problem) {
+        $problem = "ScalePercent is blank and nobody can select a scale in this run"
+    }
 
+    if ($problem -or $askDisplay) {
         $targets += [PSCustomObject]@{
-            Item               = $item
-            MatchedKeyNames    = $matchedNames
-            InteractiveDisplay = $false
-            InteractiveScale   = $interactiveScale
+            Item     = $item
+            Display  = $null
+            DpiValue = $null
+            State    = if ($problem) { "Fail" } else { "Ask" }
+            Problem  = $problem
+        }
+        continue
+    }
+
+    foreach ($d in $rowDisplays) {
+        $plan = if ($askScale) { $null } else { Get-DpiValueForScale -ScalePercent ([int]$sp) -Display $d }
+        $targets += [PSCustomObject]@{
+            Item     = $item
+            Display  = $d
+            DpiValue = if ($plan) { $plan.DpiValue } else { $null }
+            State    = if ($askScale) { "Ask" } elseif ($plan.Problem) { "Fail" } else { "Ready" }
+            Problem  = if ($plan) { $plan.Problem } else { "" }
         }
     }
 }
@@ -694,54 +772,57 @@ foreach ($target in $targets) {
     $index++
     $item = $target.Item
     $sp = $item.ScalePercent.Trim()
-    $scaleStr = if ($target.InteractiveScale) { "TBD (Interactive)" } else { "${sp}%" }
+    $scaleStr = if ($sp) { "${sp}%" } else { "TBD (Interactive)" }
+    $displayStr = if ($item.HardwareID.Trim()) { $item.HardwareID.Trim() } else { "(Interactive Selection)" }
 
-    if ($target.InteractiveDisplay) {
-        Write-Host "[$index] (Interactive Selection) -> $scaleStr"
+    if ($target.State -eq "Fail") {
+        $marker = "[ERROR]"
+        $markerColor = "Red"
+    }
+    elseif ($target.State -eq "Ask") {
+        $marker = "[Interactive]"
+        $markerColor = "Yellow"
+    }
+    elseif ((Get-CurrentDpiValue -KeyPath (Join-Path $script:PerMonitorBasePath $target.Display.KeyName)) -eq $target.DpiValue) {
+        $marker = "[Current]"
+        $markerColor = "Gray"
+    }
+    else {
+        $marker = "[Change]"
+        $markerColor = "White"
+    }
+
+    Write-Host "[$index] $displayStr -> $scaleStr  $marker" -ForegroundColor $markerColor
+    if ($target.Display) {
+        Write-Host "    Matched: $($target.Display.KeyName)" -ForegroundColor Gray
+        Write-Host "    Current: $(Get-CurrentPercentText -Display $target.Display) | $($item.Description)" -ForegroundColor Gray
+    }
+    else {
+        Write-Host "    $($item.Description)" -ForegroundColor Gray
+    }
+    if ($target.State -eq "Fail") {
+        Write-Host "    $($target.Problem)" -ForegroundColor Red
+    }
+    elseif ($target.State -eq "Ask") {
         Write-Host "    Display and/or scale will be selected during apply phase" -ForegroundColor Gray
-        Write-Host "    $($item.Description)" -ForegroundColor Gray
-        Write-Host ""
-        continue
     }
-
-    if ($target.MatchedKeyNames.Count -eq 0) {
-        Write-Host "[$index] $($item.HardwareID) -> $scaleStr  [ERROR]"
-        Write-Host "    No display found matching '$($item.HardwareID)'"
-        Write-Host "    $($item.Description)" -ForegroundColor Gray
-        Write-Host ""
-        continue
-    }
-
-    foreach ($keyName in $target.MatchedKeyNames) {
-        $hkcuPath = Join-Path $script:PerMonitorBasePath $keyName
-        $currentVal = Get-CurrentDpiValue -KeyPath $hkcuPath
-        $currentStr = if ($null -ne $currentVal) { Convert-DpiToPercent -DpiValue $currentVal -HardwareID $keyName } else { "Not set" }
-
-        if (-not $target.InteractiveScale) {
-            $targetDpi = Get-DpiValueForScale -ScalePercent ([int]$sp) -HardwareID $keyName
-            if ($null -ne $currentVal -and $currentVal -eq $targetDpi) {
-                $marker = "[Current]"
-                $markerColor = "Gray"
-            }
-            else {
-                $marker = "[Change]"
-                $markerColor = "White"
-            }
-        }
-        else {
-            $marker = "[Interactive]"
-            $markerColor = "Yellow"
-        }
-
-        Write-Host "[$index] $($item.HardwareID) -> $scaleStr  $marker" -ForegroundColor $markerColor
-        Write-Host "    Matched: $keyName" -ForegroundColor Gray
-        Write-Host "    Current: $currentStr | $($item.Description)" -ForegroundColor Gray
-        Write-Host ""
-    }
+    Write-Host ""
 }
 
 Write-Host "----------------------------------------" -ForegroundColor White
 Write-Host ""
+
+# Nothing can be applied: stop before the confirmation and the hive load
+$failedTargets = @($targets | Where-Object { $_.State -eq "Fail" })
+$problemSuffix = ""
+if ($failedTargets.Count -gt 0) {
+    $problemSuffix = "(" + (@($failedTargets | ForEach-Object { $_.Problem } | Select-Object -Unique) -join "; ") + ")"
+}
+if ($failedTargets.Count -eq $targets.Count) {
+    foreach ($target in $failedTargets) { Show-Error "$($target.Item.Description): $($target.Problem)" }
+    Write-Host ""
+    return (New-BatchResult -Fail $failedTargets.Count -Title "Execution Results" -MessageSuffix $problemSuffix -Verified $false)
+}
 
 # ========================================
 # Confirmation
@@ -788,41 +869,39 @@ $skipCount = 0
 $failCount = 0
 $verifyPass = 0
 $verifyFail = 0
+$anyWritten = $false
 
 $index = 0
 foreach ($target in $targets) {
     $index++
     $item = $target.Item
     $sp = $item.ScalePercent.Trim()
+    $display = $target.Display
+    $targetDpi = $target.DpiValue
 
-    # Resolve display key name(s)
-    $keyNamesToProcess = @()
-    if ($target.InteractiveDisplay) {
-        $selectedName = Select-DisplayInteractive -Description $item.Description
-        if ($null -eq $selectedName) {
+    if ($target.State -eq "Fail") {
+        Show-Error "[$index] $($item.Description): $($target.Problem)"
+        $failCount++
+        $verifyFail++
+        Write-Host ""
+        continue
+    }
+
+    if ($null -eq $display) {
+        $display = Select-DisplayInteractive -Displays $usableDisplays -Description $item.Description
+        if ($null -eq $display) {
             Show-Skip "No display selected"
             $skipCount++
             Write-Host ""
             continue
         }
-        $keyNamesToProcess = @($selectedName)
-    }
-    else {
-        if ($target.MatchedKeyNames.Count -eq 0) {
-            Write-Host "[$index] $($item.HardwareID)"
-            Show-Error "No display found matching '$($item.HardwareID)'"
-            $failCount++
-            Write-Host ""
-            continue
-        }
-        $keyNamesToProcess = $target.MatchedKeyNames
     }
 
-    # Resolve scale percent
-    $scalePercent = $null
-    if ($target.InteractiveScale) {
-        $interactiveHwId = if ($keyNamesToProcess.Count -gt 0) { $keyNamesToProcess[0] } else { "" }
-        $scalePercent = Select-ScaleInteractive -HardwareID $interactiveHwId
+    if ($sp) {
+        $scalePercent = [int]$sp
+    }
+    else {
+        $scalePercent = Select-ScaleInteractive -Display $display
         if ($null -eq $scalePercent) {
             Show-Skip "No scale selected"
             $skipCount++
@@ -830,33 +909,44 @@ foreach ($target in $targets) {
             continue
         }
     }
-    else {
-        $scalePercent = [int]$sp
-    }
 
-    foreach ($keyName in $keyNamesToProcess) {
-        $targetDpi = Get-DpiValueForScale -ScalePercent $scalePercent -HardwareID $keyName
-        $displayLabel = if ($target.InteractiveDisplay) { $keyName } else { $item.HardwareID }
-        Write-Host "[$index] $displayLabel -> $scalePercent% (DpiValue: $targetDpi)" -ForegroundColor Cyan
-        Write-Host "  Key: $keyName" -ForegroundColor Gray
-
-        $result = Write-DpiValue -FullKeyName $keyName -DpiValue $targetDpi -HiveLoaded $hiveLoaded
-
-        if ($result.HasError) {
+    if ($target.State -eq "Ask") {
+        $plan = Get-DpiValueForScale -ScalePercent $scalePercent -Display $display
+        if ($plan.Problem) {
+            Show-Error "[$index] $($display.KeyName): $($plan.Problem)"
             $failCount++
             $verifyFail++
+            Write-Host ""
+            continue
         }
-        elseif (-not $result.HkcuChanged -and -not $result.HiveChanged) {
-            $skipCount++
-            $verifyPass++
-        }
-        else {
-            $successCount++
-            if ($result.Verified) { $verifyPass++ } else { $verifyFail++ }
-        }
-
-        Write-Host ""
+        $targetDpi = $plan.DpiValue
     }
+
+    Write-Host "[$index] $($display.KeyName) -> $scalePercent% (DpiValue: $targetDpi)" -ForegroundColor Cyan
+
+    $result = Write-DpiValue -FullKeyName $display.KeyName -DpiValue $targetDpi -HiveLoaded $hiveLoaded
+    if ($result.HkcuChanged -or $result.HiveChanged) { $anyWritten = $true }
+
+    if ($result.HasError) {
+        $failCount++
+        $verifyFail++
+        Write-Host ""
+        continue
+    }
+
+    $mismatch = if (-not $result.Verified) { "the written value could not be read back" }
+        else { Get-ScaleMismatch -Display $display -ScalePercent $scalePercent -HiveLoaded $hiveLoaded }
+    if ($mismatch) {
+        Show-Error "[$index] Verification failed: $mismatch"
+        $failCount++
+        $verifyFail++
+    }
+    else {
+        $verifyPass++
+        if ($result.HkcuChanged -or $result.HiveChanged) { $successCount++ } else { $skipCount++ }
+    }
+
+    Write-Host ""
 }
 
 # ========================================
@@ -894,9 +984,9 @@ if ($hiveLoaded) {
 # ========================================
 # Result Summary
 # ========================================
-if ($successCount -gt 0) {
+if ($anyWritten) {
     Show-Warning "Sign-out or restart may be required for changes to take effect."
     Write-Host ""
 }
 $verified = if (($verifyPass + $verifyFail) -gt 0) { ($verifyFail -eq 0) } else { $null }
-return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount -Title "Execution Results" -Verified $verified)
+return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount -Title "Execution Results" -MessageSuffix $problemSuffix -Verified $verified)

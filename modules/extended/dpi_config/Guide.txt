@@ -17,12 +17,12 @@ extended の本モジュールは複数モニター・HardwareID 指定・Defaul
 [dpi_list.csv]
   Enabled      : 有効フラグ（1=実行, 0=スキップ）
   HardwareID   : ディスプレイのハードウェア ID、AUTO、または空欄
-                  ・AUTO = プライマリディスプレイを自動検出
-                  ・具体的 ID（例: CMN14D40）= 前方一致で検索
-                  ・空欄 = 実行時に対話形式で選択（Interactive Display）
+                  ・AUTO = いまつながっている主画面（プライマリ）
+                  ・具体的 ID（例: CMN14D40）= つながっている画面を前方一致で検索
+                  ・空欄 = 実行時に対話形式で選択（手動で実行したときだけ）
   ScalePercent : 拡大率 100 / 125 / 150 / 175 / 200 のいずれか
-                  ・「0」または数値以外 = 実行時に対話形式で選択
-                                         （Interactive Scale）
+                  ・空欄 = 実行時に対話形式で選択（手動で実行したときだけ）
+                  ・それ以外の値（「0」、数値以外、130 など）= その行を飛ばす
   Description  : 説明（表示用）
   Segment      : Segment フィルタ（省略可）
 
@@ -34,34 +34,49 @@ extended の本モジュールは複数モニター・HardwareID 指定・Defaul
 
 ■ HardwareID の指定方法
 
-HardwareID は Windows デバイスマネージャのモニターのハードウェア ID を
-参考にします。レジストリ上では
-  HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration
-配下や
+対象になるのは、実行したときに Windows につながっている画面だけです。
+画面ごとのキー名は、次のレジストリのサブキー名で確かめられます。
   HKCU:\Control Panel\Desktop\PerMonitorSettings
-配下のサブキー名の先頭部分と前方一致します。
+  HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\ScaleFactors
+  HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Configuration
+
+キー名は「<画面の ID>^<ハッシュ>」の形です。本モジュールは、つながっている
+画面の ID を Windows に問い合わせ、「^」より前が完全に一致するキーを使います。
+過去につないだ画面のキーや、複数の画面の組を表すキーは使いません。
 
 [AUTO モード]
-  1. まず PerMonitorSettings 配下のキーを検索
-  2. 見つからなければ GraphicsDrivers\Configuration 配下を検索
-  3. 複数ヒットまたは 1 件も見つからなければ対話選択にフォールバック
+  Windows が主画面としている画面（表示位置 (0,0)）を使います。
 
 [空欄モード（Interactive Display）]
-  PerMonitorSettings + GraphicsDrivers から検出した全ディスプレイを
-  番号付きで表示して選択させます。
+  つながっている画面を番号付きで表示して選択させます。
 
 [具体的 ID モード]
-  指定 ID で前方一致検索。ヒットしたキーに書き込みます。
+  つながっている画面のうち、キー名が指定 ID で始まるものに書き込みます。
+  同じ機種が 2 枚あれば両方に、それぞれの推奨値で書き込みます。
+  つながっていなければ、キーが残っていても書かずに Error になります。
+
+[画面を決められないとき]
+  次の場合は、推測で書かずに理由を表示します。
+    ・画面の ID、レジストリのキー、推奨の拡大率のどれかを取得できない
+    ・複製表示になっている、または同じ ID の画面が 2 枚ある
+    ・画面が 1 枚も見つからない（リモート実行など、コンソール以外）
+  AUTO を手動で実行したときは、設定できる画面があれば対話選択になります。
+  それ以外は Error です。
 
 ■ 拡大率（ScalePercent）の指定方法
 
-CSV に 100 / 125 / 150 / 175 / 200 を指定するか、「0」や数値以外を
-指定することで Interactive Scale モード（実行時に候補から選択）になります。
-対話選択ではモニター固有の「推奨値」マップに基づき Recommended 表示も
-併記されます（存在する場合）。
+CSV に 100 / 125 / 150 / 175 / 200 を指定するか、空欄にすると
+Interactive Scale モード（実行時に候補から選択）になります。
+対話選択では、その画面の推奨値に Recommended と表示します。
+
+選べる上限は画面と解像度で決まります。いまの解像度で使えない拡大率は、
+書かずに Error になります。★解像度も変えるプロファイルでは、
+resolution_api_config などの解像度の設定を先に、拡大率をあとに置いてください。
 
 内部的には DPI 値は「推奨値からの相対値」として保存されるため、
-モニターごとの推奨 DPI 情報に基づき ScalePercent → DpiValue を算出します。
+つながっている画面から推奨値を取得して ScalePercent → DpiValue を算出します。
+（例: 推奨 100% の画面で 125% なら +1、推奨 150% の画面で 125% なら -1）
+推奨値を取得できない画面には書き込みません。
 
 ■ 前提条件
 ・管理者権限が必要です（`Test-AdminPrivilege` によるチェックあり、
@@ -76,40 +91,37 @@ CSV に 100 / 125 / 150 / 175 / 200 を指定するか、「0」や数値以外�
 1. 管理者権限チェック
 2. HKCU ターゲット解決（Resolve-HkcuRoot）
 3. dpi_list.csv を読み込み（Enabled=1 のみ対象）
-4. CSV 検証
-   ・HardwareID または ScalePercent 空欄・無効値は対話モードとして記録
-   ・無効行が全件なら Error で終了
-5. 対象ディスプレイ特定
-   ・空欄 → Interactive Display フラグ
-   ・AUTO → PerMonitorSettings → GraphicsDrivers の順で検索、
-            未検出/複数検出で Interactive にフォールバック
-   ・具体的 ID → 前方一致で検索
-6. ドライラン表示（番号付きで各エントリを表示、Interactive の箇所は
-   「[Interactive]」マーカー）
+4. CSV 検証（無効な ScalePercent の行は飛ばす。無効行が全件なら Error で終了）
+5. つながっている画面を取得し、行ごとに対象の画面・キー・DpiValue を決める
+6. ドライラン表示（対話が要る行は [Interactive]、設定できない行は
+   [ERROR] と理由を表示）。全行が設定できなければ、ここで Error で終了
 7. 実行確認（Y/N、AutoPilot モードは自動 Y）
 8. Default プロファイル load（reg load $env:SystemDrive\Users\Default\
    ntuser.dat → HKU:\Hive）
 9. 書き込みループ
-   9-1. Interactive Display なら対話選択
-   9-2. Interactive Scale なら対話選択（Recommended 値を表示）
-   9-3. ScalePercent → DpiValue 変換（推奨値との相対値）
-   9-4. HKCU 側の該当キーに DpiValue 書き込み（現在値と一致なら Skip）
-   9-5. HIVE 側の同じパスにも DpiValue 書き込み（Skip 判定あり）
+   9-1. 空欄の行は対話選択
+   9-2. HKCU 側の該当キーに DpiValue 書き込み（現在値と一致なら Skip）
+   9-3. HIVE 側の同じパスにも DpiValue 書き込み（Skip 判定あり）
+   9-4. 適用後の検証（下記）
 10. Default プロファイル unload（2 回までリトライ）
-11. 結果集計（`New-BatchResult` に -Verified は渡していません）
+11. 結果集計
 
 ■ AutoPilot
 AutoPilot モードでは初回確認（Y/N）が自動 Y になります。
-ただし Interactive Display / Interactive Scale が発生する構成では
-対話入力が必要なため、AutoPilot で完全自動実行したい場合は
-HardwareID と ScalePercent を両方とも CSV 側で具体的に指定してください。
+AutoPilot と、FlexProfile の [Run This] では、対話選択を行いません。
+HardwareID か ScalePercent が空欄の行と、画面を決められない行は、
+入力を待たずに Error になります。
+Error のときにプロファイルを止めずに進めるには、プロファイルの ErrorMode に
+skip を指定してください（空欄ではエラーの選択画面で止まります）。
 
 ■ Post-Apply Verification
-本モジュールは現在 Post-Apply Verification を実装していません。
-New-BatchResult に -Verified フラグは渡していないため、実行履歴の
-Verified 列は空欄になります。
+行ごとに画面をもう一度調べ直し、次を確かめて Verified に反映します。
+  ・同じ画面が同じキー名でつながっている
+  ・推奨の拡大率が変わっていない
+  ・HKCU と HIVE の DpiValue を読み返し、% に直すと CSV の拡大率になる
+どれかが違えば、その行は失敗に数えます。
 
-検証したい場合は、手動で以下を確認してください:
+手動で確認する場合:
   Get-ItemProperty 'HKCU:\Control Panel\Desktop\PerMonitorSettings\<key>' `
       -Name DpiValue
 
@@ -119,21 +131,15 @@ HKCU / HIVE それぞれで Skip します。HKCU も HIVE も一致なら全体
 
 ■ 注意事項
 ・DPI の反映にはサインアウトまたは再起動が必要です。
-・モニターの追加・接続替え直後は PerMonitorSettings 配下に該当キーが
-  存在しないことがあります。この場合 AUTO / 前方一致ともに何も見つからず
-  Interactive フォールバックになります。
-・「推奨値（Recommended）」はモニター固有の推奨マップに基づきます。
-  未登録モニターでは共通のフォールバック推奨値（100%）を使用します。
 ・本モジュールは Default プロファイルへの書き込みを伴うため、
   単体実行ではなくプロファイル運用（hostname → 各種設定 → 新規ユーザー作成）
   の一環で使うのが典型的な想定です。
 
 ■ 注意事項（VM 検証時）
-仮想マシン（VM）上での検証は不安定なため注意してください。
-・VM では本モジュールでレジストリへ書き込んでも DPI 設定が
-  まったく反映されない事象が確認されています。
-  新規ユーザー（Default プロファイル）にも反映されません。
-  （実機ではこの事象は発生せず、現ユーザー・新規ユーザーともに
-   サインアウト／再起動後に設定が反映されます）
-VM 上での挙動は実機の動作を保証しないため、最終確認は
-必ず実機で行ってください。
+・VMware の VM（Windows 11 26H2、画面 1 枚、推奨 100%）で AUTO・125 を
+  適用し、再起動後も、新しく作ったユーザーでも 125% になることを
+  確かめています。
+・1.1.1 までは、画面の名前とキー名が合わないと推奨を 150% とみなして違う値を
+  書く不具合があり、同じ VM では再起動後に 100% になりました。
+・画面の種類によっては、拡大率を取得・設定できない場合があります。
+最終確認は必ず実機で行ってください。
