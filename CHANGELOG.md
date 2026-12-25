@@ -15,6 +15,14 @@
 
 ## [Unreleased]
 
+### Added
+- modules/standard/generic_process_runner (v1.2.2 → v1.3.0 / MINOR): **`process_list.csv` に任意の列 `Required` を追加**。
+  `1` の行は、EXE が見つからない（`ExecutablePath` が空欄の場合を含む）ときに Skipped ではなく失敗に数える。これまでは、
+  ほかの行が成功していると全体が Success になり、抜けたことが結果から分からなかった。
+  - 列がない・空欄・`0` は従来どおり Skipped。それ以外の値は警告を出して `1` と同じ扱いにする。
+  - 後ろのモジュールを確実に止めるには `__GATE__` を置く（`ErrorMode=skip` と、`retry` を使い切った場合は次へ進む）。
+  - テスト tests/modules/generic_process_runner/RequiredRows.tests.ps1 を追加。
+
 ### Changed
 - modules/standard/printer_driver_config (v1.4.0 → v1.5.0 / MINOR): **`printer_config` が、登録済みのプリンターを一覧の内容に
   合わせて直すようにした**。これまでは同じ名前のプリンターがあると、ポートやドライバーが違っていても Skipped

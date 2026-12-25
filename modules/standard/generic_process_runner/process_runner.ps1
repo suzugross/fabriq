@@ -11,6 +11,8 @@
 #   can ship process_list.csv AND the payload it names
 #   (dev/PROFILE_DATA_OVERLAY_PLAN.md). Without an overlay context the
 #   resolution is an identity mapping = pre-overlay behavior.
+# - Required=1 (optional column): a missing executable counts as a failure
+#   instead of a skip, so ErrorMode and __GATE__ can react to it
 # ========================================
 
 Write-Host ""
@@ -76,6 +78,14 @@ foreach ($proc in $processList) {
 
     $null = $proc | Add-Member -NotePropertyName "_ResolvedPath" -NotePropertyValue $fullPath -Force
     $null = $proc | Add-Member -NotePropertyName "_WorkDir"      -NotePropertyValue $execWorkDir -Force
+
+    # Optional column. An unknown value counts as required: a typo must not
+    # turn a row that has to run into a silent skip.
+    $requiredValue = "$($proc.Required)".Trim()
+    if ($requiredValue -notin @('', '0', '1')) {
+        Show-Warning "$($proc.Description) : unknown Required value '$requiredValue' - treated as 1"
+    }
+    $null = $proc | Add-Member -NotePropertyName "_Required" -NotePropertyValue ($requiredValue -notin @('', '0')) -Force
 }
 
 
@@ -87,7 +97,8 @@ Write-Host "Process Execution List" -ForegroundColor Cyan
 Write-Host "----------------------------------------" -ForegroundColor White
 Write-Host ""
 
-$missingCount = 0
+$missingCount         = 0
+$missingRequiredCount = 0
 
 foreach ($proc in $processList) {
     $fullPath = $proc._ResolvedPath
@@ -110,9 +121,13 @@ foreach ($proc in $processList) {
         if (-not [string]::IsNullOrWhiteSpace($proc.WaitProcessName)) {
             Write-Host "    WaitFor:  $($proc.WaitProcessName) (poll until process exits)"
         }
+        if ($proc._Required) {
+            Write-Host "    Required: Yes"
+        }
     }
     else {
-        Write-Host "  $($proc.Description) [NOT FOUND]" -ForegroundColor Red
+        $missingTag = if ($proc._Required) { "[NOT FOUND - REQUIRED]" } else { "[NOT FOUND]" }
+        Write-Host "  $($proc.Description) $missingTag" -ForegroundColor Red
         if ([string]::IsNullOrWhiteSpace($fullPath)) {
             Write-Host "    EXE:      (ExecutablePath is empty)"
         }
@@ -120,6 +135,7 @@ foreach ($proc in $processList) {
             Write-Host "    EXE:      $fullPath"
         }
         $missingCount++
+        if ($proc._Required) { $missingRequiredCount++ }
     }
     Write-Host ""
 }
@@ -129,7 +145,12 @@ Write-Host ""
 
 if ($missingCount -gt 0) {
     Show-Warning "$missingCount executable(s) not found"
-    Show-Info "Missing executables will be skipped during execution"
+    if ($missingCount -gt $missingRequiredCount) {
+        Show-Info "Missing executables will be skipped during execution"
+    }
+    if ($missingRequiredCount -gt 0) {
+        Show-Warning "$missingRequiredCount of them are marked Required and will be counted as failures"
+    }
     Write-Host ""
 }
 
@@ -161,16 +182,23 @@ foreach ($proc in $processList) {
     Write-Host "----------------------------------------" -ForegroundColor White
 
     # --- Existence check ---
+    $missingReason = ""
     if ([string]::IsNullOrWhiteSpace($fullPath)) {
-        Show-Skip "ExecutablePath is empty"
-        Write-Host ""
-        $skipCount++
-        continue
+        $missingReason = "ExecutablePath is empty"
     }
-    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
-        Show-Skip "Executable not found: $fullPath"
+    elseif (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+        $missingReason = "Executable not found: $fullPath"
+    }
+    if ($missingReason) {
+        if ($proc._Required) {
+            Show-Error "$desc : $missingReason (Required)"
+            $failCount++
+        }
+        else {
+            Show-Skip $missingReason
+            $skipCount++
+        }
         Write-Host ""
-        $skipCount++
         continue
     }
 
