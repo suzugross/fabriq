@@ -30,7 +30,7 @@ public class NativeDpiHelper {
         SET_DPI_SCALE = -4
     }
 
-    // --- Structures ---
+    // --- Structures (sizes must match wingdi.h, see StructLayout.tests.ps1) ---
     [StructLayout(LayoutKind.Sequential)]
     public struct LUID {
         public uint LowPart;
@@ -55,6 +55,8 @@ public class NativeDpiHelper {
         public uint scaling;
         public uint refreshRateNumerator;
         public uint refreshRateDenominator;
+        public uint scanLineOrdering;
+        public int targetAvailable;
         public uint statusFlags;
     }
 
@@ -65,13 +67,19 @@ public class NativeDpiHelper {
         public uint flags;
     }
 
+    // The union is declared as its source mode member plus padding.
     [StructLayout(LayoutKind.Sequential)]
     public struct DISPLAYCONFIG_MODE_INFO {
         public uint infoType;
         public uint id;
         public LUID adapterId;
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
-        public byte[] modeInfo;
+        public uint width;
+        public uint height;
+        public uint pixelFormat;
+        public int positionX;
+        public int positionY;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 28)]
+        public byte[] rest;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -126,7 +134,26 @@ public class NativeDpiHelper {
         var modes = new DISPLAYCONFIG_MODE_INFO[numModes];
 
         status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref numPaths, paths, ref numModes, modes, IntPtr.Zero);
-        return status == ERROR_SUCCESS;
+        if (status != ERROR_SUCCESS) return false;
+        return MovePrimaryFirst(paths, numPaths, modes);
+    }
+
+    // MonitorIndex 0 is the primary display: the one whose desktop image is at
+    // (0,0). Windows does not promise to list it first. The other displays keep
+    // their order. Returns false when there are several displays and none of
+    // them is known to be the primary one.
+    public static bool MovePrimaryFirst(DISPLAYCONFIG_PATH_INFO[] paths, uint numPaths, DISPLAYCONFIG_MODE_INFO[] modes) {
+        const uint MODE_INFO_TYPE_SOURCE = 1;
+        for (int i = 0; i < numPaths; i++) {
+            uint m = paths[i].sourceInfo.modeInfoIdx;
+            if (m >= modes.Length || modes[m].infoType != MODE_INFO_TYPE_SOURCE) continue;
+            if (modes[m].positionX != 0 || modes[m].positionY != 0) continue;
+            var primary = paths[i];
+            for (int j = i; j > 0; j--) paths[j] = paths[j - 1];
+            paths[0] = primary;
+            return true;
+        }
+        return numPaths <= 1;
     }
 
     public static int GetCurrentDpi(int monitorIndex) {

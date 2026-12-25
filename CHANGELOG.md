@@ -15,6 +15,27 @@
 
 ## [Unreleased]
 
+### Changed
+- modules/extended/dpi_config (v1.1.1 → v1.2.0 / MINOR): **次の行は、書き込まずに Error になる**（これまでは成功になることがあった）。
+  - `HardwareID` で指定した画面がつながっていない（レジストリにキーが残っていても書かない。つなぐ前に書いておく
+    使い方はできなくなる）。
+  - いまの解像度で使えない拡大率。**解像度を変えるモジュールは、拡大率より先に置くこと**。
+  - 複製表示の画面と、AutoPilot・FlexProfile の [Run This] で `HardwareID` か `ScalePercent` が空欄の行。
+
+### Fixed
+- modules/extended/dpi_config (v1.1.1 → v1.2.0 / MINOR): **`AUTO` が無人の実行で入力を待って止まる問題**。
+  `PerMonitorSettings` が空の PC で、過去の画面のキーが `GraphicsDrivers\Configuration` に残っていると、対話選択に
+  落ちていた。つながっている主画面の ID を Windows に問い合わせ、その画面のキーを使う。決められないときは、
+  AutoPilot と [Run This] では待たずに Error、手動の実行では対話選択にする。
+- modules/extended/dpi_config: **推奨の拡大率が分からない画面を 150% とみなし、違う値を書いて Success・Verified=True に
+  する問題**。推奨 100% の画面で 125% を指定すると 100% になった。推奨値はつながっている画面から取り、取れなければ
+  書かない。適用後は画面を調べ直し、書いた値が CSV の拡大率になることを確かめる。前の版が書いた違う値は、流し直すと直る。
+  - 画面の ID の取得には、Microsoft が公開していない取得専用の API を使う。使えない PC では書かずに Error になる。
+  - REQUIRES_KERNEL 2.0.0 → 3.1.0（`$global:AutoConfirmMode`）。
+  - テスト tests/modules/dpi_config/DisplayTarget.tests.ps1、StructLayout.tests.ps1 を追加。
+- modules/standard/dpi_api_config (v1.1.0 → v1.1.1 / PATCH): 画面の情報を受け取る構造体が 8 バイト小さく、2 枚目以降の
+  画面を正しく読めない問題を修正。`MonitorIndex` の 0 が必ず主画面を指すようにした（これまでは Windows が返す順の先頭）。
+
 ## [3.8.0] - 2026-12-25
 
 ### Security

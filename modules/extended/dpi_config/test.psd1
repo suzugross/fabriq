@@ -2,26 +2,25 @@
 @{
     schema = 1
     module = 'dpi_config'
-    category = 'A'
+    category = 'A-interactive'
     scenarios = @(
         @{
             name = 'apply'; script = 'dpi_config.ps1'
-            context = 'noninteractive'; winrmSafe = $true; reboot = $false; secrets = $false
+            context = 'interactive'; winrmSafe = $true; reboot = $false; secrets = $false
             envelope = @{ autopilot = $true; selected = @{}; passphrase = '' }
-            # ships Enabled=0 / AUTO (interactive on 3 displays, raw Read-Host) -> stage a
-            # specific HardwareID prefix (MSBDD*) + explicit ScalePercent=125 to force the
-            # direct non-interactive path and a real apply.
+            # Ships Enabled=0 -> stage AUTO + 125%. AUTO needs the connected display, which
+            # only the console session can see (session 0 has none), hence 'interactive'.
             fixture = @(
                 @{ type = 'stage-asset'; from = 'fixtures\dpi_list.test.csv'; to = 'dpi_list.csv' }
             )
             expect = @{ status = @('Success','Skipped'); verified = 'any' }
             oracle = @{ type = 'self-verified' }   # module re-reads DpiValue it just wrote (HKCU + Default hive); rig surfaces -Verified
-            cleanup = 'undo'
+            idempotent = @{ secondRun = 'Skipped' }
+            cleanup = 'snapshot'
             teardown = @(
                 @{ type = 'restore-asset'; path = 'dpi_list.csv' }
-                @{ type = 'expr'; run = 'Get-ChildItem "HKCU:\Control Panel\Desktop\PerMonitorSettings" -EA SilentlyContinue | Where-Object { $_.PSChildName -like "MSBDD*" } | Remove-Item -Recurse -Force -EA SilentlyContinue' }
             )
-            notes = 'Stages HardwareID=MSBDD* + 125% to force the non-interactive apply path; teardown removes the created HKCU PerMonitorSettings key + restores CSV. Default-hive residue is reverted at next clean-base.'
+            notes = 'Changes the scale of the real display key (HKCU + Default hive, effective after sign-out), so revert the snapshot afterwards. Fails with Error when 125% is not available at the VM resolution.'
         }
     )
 }
