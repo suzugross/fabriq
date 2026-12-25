@@ -103,7 +103,27 @@ INF/ ディレクトリにドライバーの EXE ファイルや ZIP ファイ�
 
 Port にはプリンターのIPアドレスを指定します。
 TCP/IPポートが自動作成され、プリンターが登録されます。
-重複する PrinterName は、既存の Get-Printer 存在チェックで自動的にスキップされます。
+
+  [登録済みのプリンターがある場合]
+  同じ名前のプリンターが既にあるときは、一覧の内容と比べます。
+  ・ドライバーもポートも同じ → スキップ
+  ・違いがある               → 違う項目だけを一覧の内容に合わせて直します。
+    プリンターの削除と作り直しはしません。元のポートも削除しません。
+    USB や WSD のポートにつながった同名のプリンターも、一覧の IP に
+    向け直します（その名前では USB から印刷できなくなります）。
+  ・ドライバーを替えると、印刷の既定の設定が変わることがあります。
+  ・手で直した設定も、一覧と違えば一覧の値に戻ります。変更前の値は
+    実行前の一覧と、実行中のログに「旧 -> 新」で出ます。
+
+  [変更せずに失敗（Fail）にする場合]
+  ・登録済みのプリンターに指定するドライバーが、未インストールまたは空欄
+  ・同じ名前のプリンターが共有プリンターへの接続（Type が Local 以外）
+  ・IP_<address> という名前のポートの、実際のアドレスが違う
+    （ほかのプリンターも使っていることがあるため、ポートは変えません。
+     表示される実際のアドレスと使用中のプリンターを見て直してください）
+  ・同じ PrinterName で内容の違う行が前にある
+    （先の行を採用します。hostlist は CSV より先です）
+  同じ PrinterName で内容も同じ行は、2 行目以降がスキップになります。
 
 ■ プリンタードライバー CSV（printer_driver_list.csv）
 Auto mode で hostlist 枠を超えるドライバーを追加したい場合に使用します。
@@ -149,10 +169,12 @@ Auto mode で hostlist 枠を超えるドライバーを追加したい場合に
 
 ■ Post-Apply Verification
 ・Printer Drivers     : Get-PrinterDriver でドライバーストア登録を検証し
-                       -Verified で返却
+                       -Verified で返却。INF に一致しなかった名前も
+                       含め、指定した全部の名前を検証
 ・Register Printers   : Get-Printer / Get-PrinterPort で Printer 名／
                        DriverName／PortName／PrinterHostAddress の
-                       4 項目一致を検証し -Verified で返却
+                       4 項目一致と、ローカルのプリンターであることを
+                       検証し -Verified で返却
 ・Uninstall Drivers   : Verification 未実装（結果サマリのみ）
 
 ■ 使用環境変数
@@ -198,6 +220,8 @@ Auto mode で hostlist 枠を超えるドライバーを追加したい場合に
 ■ 動作の流れ（Register Printers）
 1. hostlist.csv の環境変数および printer_list.csv から
    TargetHost マッチするプリンター情報を union
-2. ドライバーの存在を確認し、一覧表示（[Hostlist]/[CSV] で区別）
-3. 実行確認（Y/N）後、TCPポート作成 → プリンター登録
+2. ドライバーの存在を確認し、一覧表示（[Hostlist]/[CSV] で区別）。
+   各行に [CREATE]（新規）/ [CHANGE]（直す）/ [SKIP]（一致）/
+   [BLOCKED]（変更できず失敗になる）を表示
+3. 実行確認（Y/N）後、TCPポート作成 → プリンター登録または修正
 4. Post-Apply Verification で Printer / Driver / Port の一致を検証

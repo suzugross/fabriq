@@ -656,7 +656,7 @@ if ($isAutoMode) {
     }
 
     foreach ($u in $unmatchedDrivers) {
-        Write-Host "  [!] $u -> No matching driver in INF files (SKIP)" -ForegroundColor Yellow
+        Write-Host "  [!] $u -> No matching driver in INF files (FAIL)" -ForegroundColor Yellow
         Write-Host ""
     }
 
@@ -710,7 +710,8 @@ if ($isAutoMode) {
     # ========================================
     # Step 5.5: Post-Apply Verification
     # ========================================
-    # Read back the printer driver store and confirm each matched driver is registered.
+    # Read back the registered printer drivers for every requested name, including
+    # names no INF offers: a name left out here would report a failed run as verified.
     Write-Host "========================================" -ForegroundColor Cyan
     Write-Host "Post-Apply Verification" -ForegroundColor Cyan
     Write-Host "========================================" -ForegroundColor Cyan
@@ -718,14 +719,15 @@ if ($isAutoMode) {
     $verifyPass = 0
     $verifyFail = 0
 
-    foreach ($m in $matchedDrivers) {
-        $actual = Get-PrinterDriver -Name $m.DriverName -ErrorAction SilentlyContinue
+    foreach ($name in $autoDriverNames) {
+        $actual = Get-PrinterDriver -Name $name -ErrorAction SilentlyContinue
         if ($null -ne $actual) {
-            Write-Host "  [VERIFIED] $($m.DriverName)" -ForegroundColor Green
+            Write-Host "  [VERIFIED] $name" -ForegroundColor Green
             $verifyPass++
         }
         else {
-            Write-Host "  [VERIFY FAILED] $($m.DriverName) - not found in driver store" -ForegroundColor Red
+            $reason = if ($name -in $unmatchedDrivers) { "not registered (no matching driver in INF files)" } else { "not found in driver store" }
+            Write-Host "  [VERIFY FAILED] $name - $reason" -ForegroundColor Red
             $verifyFail++
         }
     }
