@@ -5,9 +5,100 @@
 # Register TCP/IP ports and printers from two sources:
 #   1. Hostlist environment variables (SELECTED_PRINTER_1..10_*)
 #   2. printer_list.csv (module-local, TargetHost filtered)
-# Both sources are unioned. Duplicate PrinterName is handled by
-# the existing Get-Printer existence check in Step 5.
+# Both sources are unioned. A printer that is already registered is
+# brought to the listed driver and port; it is never deleted or recreated,
+# and old ports are left in place. When the same PrinterName is listed
+# twice with different settings, the first entry wins and the other fails.
 # ========================================
+
+# ========================================
+# Helper Functions
+# ========================================
+
+function Get-ExactPrinter {
+    # Get-Printer and Set-Printer treat -Name as a wildcard pattern, so a name
+    # such as "MFP[1F]" would miss its own printer and could hit another one.
+    param([string]$Name)
+    return Get-Printer -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq $Name } |
+        Select-Object -First 1
+}
+
+function Get-PrinterPlan {
+    # Compares one entry with the current state. Changes nothing.
+    # Action: Create / Change / Match / Blocked (cannot be brought to the
+    # expected state safely; Reason says why).
+    param(
+        [PSCustomObject]$Row,
+        [string[]]$InstalledDrivers
+    )
+
+    $portName = "IP_$($Row.Port)"
+    $printer = Get-ExactPrinter -Name $Row.Name
+    $port = Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue
+
+    $plan = [PSCustomObject]@{
+        Action       = "Match"
+        Reason       = ""
+        Printer      = $printer
+        Port         = $port
+        PortName     = $portName
+        ChangeDriver = $false
+        ChangePort   = $false
+    }
+
+    if ($Row.Conflict) {
+        $plan.Action = "Blocked"
+        $plan.Reason = "an earlier entry has the same printer name with other settings"
+        return $plan
+    }
+
+    # Changing a connection would change the printer on the print server
+    if ($null -ne $printer -and "$($printer.Type)" -ne "Local") {
+        $plan.Action = "Blocked"
+        $plan.Reason = "the registered printer is not a local printer (Type: $($printer.Type))"
+        return $plan
+    }
+
+    # The address of an existing port is never changed: other printers may use it
+    if ($null -ne $port -and $port.PrinterHostAddress -ne $Row.Port) {
+        $users = @(Get-Printer -ErrorAction SilentlyContinue |
+            Where-Object { $_.PortName -eq $portName } |
+            ForEach-Object { $_.Name })
+        $usedBy = if ($users.Count -gt 0) { $users -join ", " } else { "none" }
+        $plan.Action = "Blocked"
+        $plan.Reason = "port $portName points to '$($port.PrinterHostAddress)' (used by: $usedBy)"
+        return $plan
+    }
+
+    if ($null -eq $printer) {
+        $plan.Action = "Create"
+        return $plan
+    }
+
+    $plan.ChangeDriver = ($printer.DriverName -ne $Row.Driver)
+    $plan.ChangePort   = ($printer.PortName -ne $portName)
+
+    # Checked before anything is changed, so that the port is not changed alone.
+    # An empty driver list means it could not be read: let Set-Printer decide.
+    if ($plan.ChangeDriver) {
+        if ([string]::IsNullOrWhiteSpace($Row.Driver)) {
+            $plan.Action = "Blocked"
+            $plan.Reason = "no driver name is given"
+            return $plan
+        }
+        if ($InstalledDrivers.Count -gt 0 -and $Row.Driver -notin $InstalledDrivers) {
+            $plan.Action = "Blocked"
+            $plan.Reason = "driver is not installed: $($Row.Driver)"
+            return $plan
+        }
+    }
+
+    if ($plan.ChangeDriver -or $plan.ChangePort) {
+        $plan.Action = "Change"
+    }
+    return $plan
+}
 
 Write-Host ""
 Show-Separator
@@ -83,39 +174,73 @@ if ($printers.Count -eq 0) {
     return (New-ModuleResult -Status "Skipped" -Message "No printers to register")
 }
 
-# ========================================
-# Step 2: Display & Confirm Settings
-# ========================================
-Write-Host ""
-Write-Host "========================================" -ForegroundColor Yellow
-Write-Host "The following printers will be registered:" -ForegroundColor Yellow
-Write-Host "========================================" -ForegroundColor Yellow
-Write-Host ""
-
-$idx = 1
+# Mark entries that contradict an earlier one. Applying both would rewrite the
+# printer back and forth on every run.
+$firstByName = @{}
 foreach ($p in $printers) {
-    $tag = "[{0,-8}]" -f $p.Source
-    Write-Host "  $tag $idx. $($p.Label)" -ForegroundColor White
-    Write-Host "    Name:       $($p.Name)" -ForegroundColor White
-    Write-Host "    Driver:     $($p.Driver)" -ForegroundColor White
-    Write-Host "    Port (IP):  $($p.Port)" -ForegroundColor White
-    Write-Host ""
-    $idx++
+    $conflict = $false
+    $key = "$($p.Name)"
+    if ($firstByName.ContainsKey($key)) {
+        $first = $firstByName[$key]
+        $conflict = ($first.Driver -ne $p.Driver) -or ($first.Port -ne $p.Port)
+    }
+    else {
+        $firstByName[$key] = $p
+    }
+    $p | Add-Member -NotePropertyName Conflict -NotePropertyValue $conflict
 }
-
-Write-Host "========================================" -ForegroundColor Yellow
-Write-Host ""
 
 # Driver existence check
 Show-Info "Checking driver existence..."
 
 $installedDrivers = @()
 try {
-    $installedDrivers = Get-PrinterDriver -ErrorAction Stop | Select-Object -ExpandProperty Name
+    $installedDrivers = @(Get-PrinterDriver -ErrorAction Stop | Select-Object -ExpandProperty Name)
 }
 catch {
     Show-Warning "Failed to list drivers: $_"
 }
+
+# ========================================
+# Step 2: Display & Confirm Settings
+# ========================================
+Write-Host ""
+Write-Host "========================================" -ForegroundColor Yellow
+Write-Host "The following printers will be registered or corrected:" -ForegroundColor Yellow
+Write-Host "========================================" -ForegroundColor Yellow
+Write-Host ""
+
+$idx = 1
+foreach ($p in $printers) {
+    $tag = "[{0,-8}]" -f $p.Source
+    $plan = Get-PrinterPlan -Row $p -InstalledDrivers $installedDrivers
+    $marker, $markerColor = switch ($plan.Action) {
+        "Create"  { "[CREATE]", "White" }
+        "Change"  { "[CHANGE]", "Yellow" }
+        "Match"   { "[SKIP]", "Gray" }
+        "Blocked" { "[BLOCKED]", "Red" }
+    }
+    Write-Host "  $tag $idx. $($p.Label)  $marker" -ForegroundColor $markerColor
+    Write-Host "    Name:       $($p.Name)" -ForegroundColor White
+    Write-Host "    Driver:     $($p.Driver)" -ForegroundColor White
+    Write-Host "    Port (IP):  $($p.Port)" -ForegroundColor White
+    if ($plan.Action -eq "Change") {
+        if ($plan.ChangeDriver) {
+            Write-Host "    Driver: $($plan.Printer.DriverName) -> $($p.Driver)" -ForegroundColor Yellow
+        }
+        if ($plan.ChangePort) {
+            Write-Host "    Port:   $($plan.Printer.PortName) -> $($plan.PortName)" -ForegroundColor Yellow
+        }
+    }
+    elseif ($plan.Action -eq "Blocked") {
+        Write-Host "    Will fail: $($plan.Reason)" -ForegroundColor Red
+    }
+    Write-Host ""
+    $idx++
+}
+
+Write-Host "========================================" -ForegroundColor Yellow
+Write-Host ""
 
 $missingDrivers = @()
 foreach ($p in $printers) {
@@ -152,16 +277,30 @@ foreach ($p in $printers) {
     Write-Host "[Processing] $($p.Source): $($p.Name)" -ForegroundColor Yellow
     Write-Host "========================================" -ForegroundColor Yellow
 
-    $portName = "IP_$($p.Port)"
+    # Planned again here: the state may have changed since the preview
+    $plan = Get-PrinterPlan -Row $p -InstalledDrivers $installedDrivers
+    $portName = $plan.PortName
+
+    if ($plan.Action -eq "Blocked") {
+        Show-Error "Cannot register printer: $($p.Name) - $($plan.Reason)"
+        $failCount++
+        Write-Host ""
+        continue
+    }
+
+    if ($plan.Action -eq "Match") {
+        Show-Skip "Printer already registered as listed: $($p.Name)"
+        $skipCount++
+        Write-Host ""
+        continue
+    }
 
     # --- Create Port ---
-    Show-Info "Creating TCP/IP Port: $portName ($($p.Port))"
-
-    $existingPort = Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue
-    if ($existingPort) {
-        Show-Info "Port already exists: $portName (Skipping)"
+    if ($null -ne $plan.Port) {
+        Show-Info "Port already exists: $portName"
     }
     else {
+        Show-Info "Creating TCP/IP Port: $portName ($($p.Port))"
         try {
             Add-PrinterPort -Name $portName -PrinterHostAddress $($p.Port) -ErrorAction Stop
             Show-Success "Port created: $portName"
@@ -174,16 +313,36 @@ foreach ($p in $printers) {
         }
     }
 
-    # --- Create Printer ---
-    Show-Info "Creating printer: $($p.Name)"
+    # --- Correct Registered Printer ---
+    if ($plan.Action -eq "Change") {
+        # Only what differs is passed, in one call. The previous values are
+        # logged because a run with an outdated list replaces manual changes.
+        $setParams = @{ InputObject = $plan.Printer; ErrorAction = "Stop" }
+        Show-Info "Correcting printer: $($p.Name)"
+        if ($plan.ChangeDriver) {
+            Show-Info "  Driver: $($plan.Printer.DriverName) -> $($p.Driver)"
+            $setParams.DriverName = $p.Driver
+        }
+        if ($plan.ChangePort) {
+            Show-Info "  Port: $($plan.Printer.PortName) -> $portName"
+            $setParams.PortName = $portName
+        }
 
-    $existingPrinter = Get-Printer -Name $p.Name -ErrorAction SilentlyContinue
-    if ($existingPrinter) {
-        Show-Skip "Printer already exists: $($p.Name)"
-        $skipCount++
+        try {
+            Set-Printer @setParams
+            Show-Success "Printer corrected: $($p.Name)"
+            $successCount++
+        }
+        catch {
+            Show-Error "Failed to correct printer: $($p.Name) - $_ (jobs in queue: $($plan.Printer.JobCount))"
+            $failCount++
+        }
         Write-Host ""
         continue
     }
+
+    # --- Create Printer ---
+    Show-Info "Creating printer: $($p.Name)"
 
     try {
         Add-Printer -Name $p.Name -DriverName $p.Driver -PortName $portName -ErrorAction Stop
@@ -201,7 +360,7 @@ foreach ($p in $printers) {
 # ========================================
 # Step 5.5: Post-Apply Verification
 # ========================================
-# Read back each expected printer and confirm: existence, driver name, port address.
+# Read back each expected printer and confirm: existence, type, driver name, port address.
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "Post-Apply Verification" -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
@@ -211,21 +370,23 @@ $verifyFail = 0
 
 foreach ($p in $printers) {
     $expectedPortName = "IP_$($p.Port)"
-    $actualPrinter = Get-Printer -Name $p.Name -ErrorAction SilentlyContinue
+    $actualPrinter = Get-ExactPrinter -Name $p.Name
     $actualPort = Get-PrinterPort -Name $expectedPortName -ErrorAction SilentlyContinue
 
     $printerOk = $null -ne $actualPrinter
+    $typeOk    = $printerOk -and ("$($actualPrinter.Type)" -eq "Local")
     $driverOk  = $printerOk -and ($actualPrinter.DriverName -eq $p.Driver)
     $portOk    = $null -ne $actualPort -and ($actualPort.PrinterHostAddress -eq $p.Port)
     $bindingOk = $printerOk -and ($actualPrinter.PortName -eq $expectedPortName)
 
-    if ($printerOk -and $driverOk -and $portOk -and $bindingOk) {
+    if ($printerOk -and $typeOk -and $driverOk -and $portOk -and $bindingOk) {
         Write-Host "  [VERIFIED] $($p.Name)" -ForegroundColor Green
         $verifyPass++
     }
     else {
         $reason = @()
         if (-not $printerOk) { $reason += "printer not found" }
+        if ($printerOk -and -not $typeOk) { $reason += "not a local printer (Type: $($actualPrinter.Type))" }
         if ($printerOk -and -not $driverOk) { $reason += "driver mismatch ($($actualPrinter.DriverName))" }
         if (-not $portOk) { $reason += "port mismatch" }
         if ($printerOk -and -not $bindingOk) { $reason += "binding mismatch ($($actualPrinter.PortName))" }

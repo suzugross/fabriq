@@ -15,6 +15,24 @@
 
 ## [Unreleased]
 
+### Changed
+- modules/standard/printer_driver_config (v1.4.0 → v1.5.0 / MINOR): **`printer_config` が、登録済みのプリンターを一覧の内容に
+  合わせて直すようにした**。これまでは同じ名前のプリンターがあると、ポートやドライバーが違っていても Skipped
+  （Verified=False）で終わり、流し直しても直らなかった。
+  - 違う項目だけを変える。プリンターの削除と作り直しはせず、元のポートも残す。実行前の一覧に `[CREATE]` / `[CHANGE]` /
+    `[SKIP]` / `[BLOCKED]` と「旧 -> 新」を出す。
+  - **動作の変更**: 手で直した設定も、一覧と違えば一覧の値に戻る。USB・WSD の同名プリンターも一覧の IP に向け直す。
+  - 直せないときは変更せずに失敗にする: 登録済みのプリンターに指定するドライバーが未インストールまたは空欄、共有プリンターへの
+    接続、`IP_<address>` という名前なのに実際のアドレスが違うポート、同じ名前で内容の違う行（先の行を採用）。
+    アドレスの違うポートは、これまで新規のプリンターにもそのまま使っていた。
+  - 名前は完全一致で探す（`MFP[1F]` のような名前がワイルドカードとして扱われていた）。
+  - テスト tests/modules/printer_driver_config/RegisterPrinters.tests.ps1 を追加。
+
+### Fixed
+- modules/standard/printer_driver_config (v1.5.0 に含む): **`printer_driver_install` で INF にないドライバー名が失敗しても、
+  Verified=True になる問題**。検証の対象が INF に一致した名前だけだった。指定した全部の名前を読み返すようにした。
+  - テスト tests/modules/printer_driver_config/DriverInstallVerify.tests.ps1 を追加。
+
 ## [3.8.0] - 2026-12-25
 
 ### Security
