@@ -143,10 +143,21 @@ foreach ($cache in $cachePaths) {
     }
 
     try {
-        Remove-Item -Path $cache.Path -Force -ErrorAction SilentlyContinue
+        # Delete one file at a time. Windows can remove a cache file while this
+        # runs, and one wildcard Remove-Item then ends with an error although
+        # nothing is left to delete. Only a file that is still there counts.
+        $remaining = 0
+        foreach ($file in @(Get-ChildItem -Path $cache.Path -Force -ErrorAction SilentlyContinue)) {
+            try {
+                Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+            }
+            catch {
+                # Unlike Test-Path, this never fails on a file that is being deleted
+                if ([System.IO.File]::Exists($file.FullName)) { $remaining++ }
+            }
+        }
 
-        # Post-delete check
-        if (Test-Path $cache.Path) {
+        if ($remaining -gt 0) {
             Show-Warning "Partially deleted (some files may be locked): $($cache.Description)"
             $successCount++
         }
