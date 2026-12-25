@@ -346,7 +346,10 @@ function Install-DriverFromInf {
     # exit 259 (ERROR_NO_MORE_ITEMS) is pnputil's locale-independent signal for
     # "package already in driver store, nothing to add" — treat as success.
     $pnpAlreadyInStore = ($pnpExitCode -eq 259)
-    $pnpOk = ($pnpExitCode -eq 0) -or $pnpAlreadyInStore
+    # exit 3010 (ERROR_SUCCESS_REBOOT_REQUIRED): the package was added and a
+    # restart completes it - treat as success, like driver_import_config.ps1.
+    $pnpRestartRequired = ($pnpExitCode -eq 3010)
+    $pnpOk = ($pnpExitCode -eq 0) -or $pnpAlreadyInStore -or $pnpRestartRequired
 
     if (-not $pnpOk) {
         Show-Error "Failed to register driver with pnputil: $($InfInfo.Name)"
@@ -362,6 +365,9 @@ function Install-DriverFromInf {
     }
     else {
         Show-Success "Registered to Driver Store"
+        if ($pnpRestartRequired) {
+            Show-Warning "A system restart is required to complete driver installation."
+        }
     }
 
     # --- Resolve INF Path in Driver Store (best effort) ---

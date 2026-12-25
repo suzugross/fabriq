@@ -34,6 +34,12 @@
   - 複製表示の画面と、AutoPilot・FlexProfile の [Run This] で `HardwareID` か `ScalePercent` が空欄の行。
 
 ### Fixed
+- modules/standard/system_finalize (v1.0.1 → v1.0.2 / PATCH): **キャッシュの削除中に Windows がファイルを先に消すと、
+  失敗と数えて Partial になることがある問題**。1 ファイルずつ消し、消せずに残ったファイルだけを警告にする。
+  - テスト tests/modules/system_finalize/CacheRemoval.tests.ps1 を追加。
+- modules/standard/printer_driver_config (v1.5.0 → v1.5.1 / PATCH): **`pnputil` が 3010（登録済み・再起動が必要）を返すと、
+  `printer_driver_install` が失敗と数え、ドライバーの登録に進まない問題**。成功として続け、再起動が必要だと警告する。
+  - テスト tests/modules/printer_driver_config/DriverInstallVerify.tests.ps1 に終了コードごとの確認を追加。
 - modules/standard/printer_driver_config (v1.5.0 に含む): **`printer_driver_install` で INF にないドライバー名が失敗しても、
   Verified=True になる問題**。検証の対象が INF に一致した名前だけだった。指定した全部の名前を読み返すようにした。
   - テスト tests/modules/printer_driver_config/DriverInstallVerify.tests.ps1 を追加。
