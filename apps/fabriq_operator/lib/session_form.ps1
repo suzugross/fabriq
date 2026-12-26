@@ -246,6 +246,21 @@ function Show-SessionSetupForm {
     $colPin.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::Automatic
     $hostGrid.Columns.Add($colPin) | Out-Null
 
+    # HostGroup is shown only when hostlist.csv has the column. The fixed
+    # columns give up some width so that the NewPC column stays readable.
+    $hasHostGroup = ($totalHosts -gt 0) -and (@($HostList)[0].PSObject.Properties.Name -contains 'HostGroup')
+    if ($hasHostGroup) {
+        $colOld.Width = 100
+        $colIP.Width  = 105
+        $colPin.Width = 55
+        $colHostGroup = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+        $colHostGroup.Name = "HostGroup"
+        $colHostGroup.HeaderText = "HostGroup"
+        $colHostGroup.Width = 110
+        $colHostGroup.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::Automatic
+        $hostGrid.Columns.Add($colHostGroup) | Out-Null
+    }
+
     # ----------------------------------------
     # Selection state. $hostState.Selected is the ONLY source of truth for
     # the target host; the grid highlight merely mirrors it. Tracked by
@@ -368,6 +383,7 @@ function Show-SessionSetupForm {
                 $dispNew = if ($h.NewPCName  -eq '__SELF__') { $selfLabel } else { $h.NewPCName }
                 $dispEth = if ($h.EthernetIP -eq '__SELF__') { $selfLabel } else { $h.EthernetIP }
                 $rowIdx = $hostGrid.Rows.Add($h.AdminID, $dispOld, $dispNew, $dispEth, $h.Pin)
+                if ($hasHostGroup) { $hostGrid.Rows[$rowIdx].Cells['HostGroup'].Value = "$($h.HostGroup)" }
                 $hostGrid.Rows[$rowIdx].Tag = $h
             }
         }

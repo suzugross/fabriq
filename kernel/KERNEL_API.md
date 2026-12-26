@@ -1,6 +1,6 @@
 # Fabriq Kernel Public API
 
-**Current Kernel Version**: `3.8.0`（`kernel/KERNEL_VERSION` を真のソースとする。CLAUDE.md ルール J step 3 で sync 対象）
+**Current Kernel Version**: `3.9.0`（`kernel/KERNEL_VERSION` を真のソースとする。CLAUDE.md ルール J step 3 で sync 対象）
 
 このドキュメントで「公開 API」として宣言されている要素のみが、モジュールから依存してよいカーネル機能です。ここに記載されていない `common.ps1` 関数・グローバル変数・内部状態ファイルは**内部実装**であり、PATCH バージョンでも予告なく変更される可能性があります。
 
@@ -136,6 +136,7 @@
 - `SELECTED_DNS1` / `SELECTED_DNS2` / `SELECTED_DNS3` / `SELECTED_DNS4`
 - `SELECTED_PIN`
 - `SELECTED_PRINTER_<N>_NAME` / `SELECTED_PRINTER_<N>_DRIVER` / `SELECTED_PRINTER_<N>_PORT`（N=1..10）
+- `SELECTED_HOST_GROUP`（since 3.9.0）— hostlist の任意列 `HostGroup` の値そのまま。PC が持つ名前を `;` で区切ったもの。`ENC:` と `__SELF__` は解釈しない。列がないときと空欄のときは、どちらも未設定（この 2 つの区別はカーネル内部の `FABRIQ_HOST_GROUP_COLUMN` が持つ。モジュールから依存しないこと）
 
 **自己参照トークン `__SELF__`（since 3.5.0）**: hostlist のセル値が `__SELF__` の場合、`Set-SelectedHostEnvironment` がそのセルを入室時に実行中 PC の live 値へ**列文脈で解決**して対応する `SELECTED_*` に流す（OldPCName/NewPCName→ホスト名、EthernetIP→現 Ethernet IP 等）。解決は入室時（リスト選択＋パスフレーズ後）に**1回だけ**行われ、解決後の具体値が `SELECTED_*` に baked される（resume はこの baked 値を復元するため `__RESTART__` 跨ぎや以降の PC 名変更で**再追従しない**）。対応列は OldPCName/NewPCName・Ethernet{IP,Subnet,Gateway}・Wifi{IP,Subnet,Gateway}・DNS1-4。Pin/Printer は非対応（`__SELF__` を置くと空＋警告）。解決不能（該当アダプタ無し・DNS スロット超過等）も空＋警告。`SELECTED_*` の名前/型/有無の契約は不変＝モジュールは解決済みの値を読むだけでトークンを意識しない。
 
@@ -160,6 +161,13 @@
 | `Segment` | 任意 | `Import-ModuleCsv` の Segment フィルタ値として渡される |
 | `ErrorMode` | 任意 | AutoPilot 時のエラー処理（空 / `skip` / `retry`） |
 | `Group` | 任意 | FlexProfile dashboard の Groups バーボタンに集約される名前。空文字列はグループ無所属。同一 Group 値の行群を `[Run: <Group>]` ボタンの 1 クリックで `Invoke-BatchExecution` できる。同一 Group 内の Order 順序は保たれる |
+| `HostGroup` | 任意（**since kernel 3.9.0**） | 行を動かす PC を絞る名前。1 行に 1 つ。空は全台。選択ホストの `HostGroup`（`;` 区切り）に同じ名前があれば動かし、なければ動かさない。比較は前後の空白を除いた `OrdinalIgnoreCase`。モジュールの行と `__AUTO_to_<User>__` の行に書ける |
+
+**`HostGroup` の契約**:
+- 対象でない行は `Invoke-BatchExecution` が動かさず `Skipped` と記録する。FlexProfile では選べず、HTML チェックリストでは `N/A` とし、件数と判定に入れない。ただし実行結果（`Success` / `Error` / `Partial` / `Cancelled`、または `Verified=False`）が記録済みの行は、その結果を出して数える
+- 次のどれかに当たるプロファイルは始めない（`Enabled=0` の行も調べる）: 値があるのに、選択ホストに `HostGroup` 列がない（3.8.0 以前のカーネルが書いた再開の記録も同じ扱い） / 値に `;` がある / `__RESTART__`・`__REEXPLORER__`・`__GATE__`・`__AUTOPILOT__`・`__ASYNC__` の行に値がある
+- `MenuName` には出さない
+- 3.8.0 以前のカーネルは列を無視し、全行を全台で動かす。この列を使うプロファイルを配る側が、カーネルの版を確かめること
 
 ### 4.2 特殊マーカー
 | マーカー | 動作 |
@@ -392,6 +400,12 @@ formal SemVer の出発点。以下すべて利用可能:
 - **§4.2 `__AUTO_to_<User>__` は一回限り（MINOR）**: 使い終わった自動サインインの設定（平文パスワードを含む）を fabriq が消す。
   プロファイルの最後に置き、Complete 後の再起動でサインインさせる使い方はできなくなる。カーネルと
   `autologon_config`（1.3.0 以降）の両方が必要（`REQUIRES_KERNEL` は不変）
+
+### 3.9.0
+
+- **§4.1 Profile CSV と hostlist.csv に任意列 `HostGroup` 追加 + §3.1 `SELECTED_HOST_GROUP` 追加（後方互換 / MINOR）**:
+  プロファイルの行を、選んだ PC が持つ名前で絞る。列のない CSV は従来と同じ動き。
+  モジュール側の対応は不要（`REQUIRES_KERNEL` は不変）
 
 ### 3.7.0
 

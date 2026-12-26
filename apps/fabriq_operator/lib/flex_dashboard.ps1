@@ -91,6 +91,18 @@ function Get-FlexModuleStateMap {
         }
     }
 
+    # Rows for other hosts (HostGroup) show N/A unless an outcome is recorded.
+    foreach ($r in $Rows) {
+        $st = $stateMap[[int]$r.Order]
+        if (Test-FabriqRowNotApplicable -Module $r -Status $st.Status -Verified $st.Verified) {
+            $stateMap[[int]$r.Order] = @{
+                Status   = 'N/A'
+                Verified = $null
+                Message  = "Not for this host (HostGroup: $($r._HostGroup))"
+            }
+        }
+    }
+
     return $stateMap
 }
 
@@ -268,7 +280,7 @@ function Show-FlexDashboard {
                     # per-row Run / Select-All guards; the kernel enforces this
                     # too, but pre-filtering keeps the UI consistent and avoids
                     # spurious [GATE] Blocked warnings for dimmed rows).
-                    if ($row.Tag.IsGate -or $row.Tag.Blocked) { continue }
+                    if ($row.Tag.IsGate -or $row.Tag.Blocked -or $row.Tag.NotForHost) { continue }
                     if ("$($row.Tag.Group)" -eq "$clickedGroup") {
                         $groupOrders += [int]$row.Tag.Order
                     }
@@ -419,6 +431,7 @@ function Show-FlexDashboard {
         $rowGroup = if ($r.PSObject.Properties.Name -contains '_Group') { "$($r._Group)".Trim() } else { "" }
         $isGateRow = ($r.PSObject.Properties.Name -contains '_IsGate') -and [bool]$r._IsGate
         $isBlocked = ($null -ne $gateBarrier) -and ($ord -ge [int]$gateBarrier)
+        $isNotForHost = ((Get-FabriqHostGroupVerdict -Module $r) -ne 'Applies')
 
         $row.Tag = @{
             Order            = $ord
@@ -431,6 +444,7 @@ function Show-FlexDashboard {
             Group            = $rowGroup
             Message          = $st.Message
             Blocked          = $isBlocked
+            NotForHost       = $isNotForHost
         }
 
         # Tooltip on Status cell shows the full Message
@@ -460,6 +474,14 @@ function Show-FlexDashboard {
             $row.Cells['Order'].Style.ForeColor    = [System.Drawing.Color]::FromArgb(150, 150, 150)
             $row.Cells['MenuName'].ToolTipText = "Blocked by unsatisfied gate at Order $gateBarrier; resolve upstream failure(s) and re-run."
         }
+        # Rows for other hosts (HostGroup): dimmed and never selectable.
+        if ($isNotForHost) {
+            $row.Cells['Checked'].Value = $false
+            $row.Cells['Checked'].ReadOnly = $true
+            $row.DefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(236, 236, 236)
+            $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::FromArgb(150, 150, 150)
+            $row.Cells['MenuName'].ToolTipText = "Not for this host (HostGroup: $($r._HostGroup))"
+        }
     }
 
     # ----------------------------------------
@@ -486,6 +508,7 @@ function Show-FlexDashboard {
                 'Skipped'   { $bg = [System.Drawing.Color]::FromArgb(130,130,130); $fg = $script:fgWhite }
                 'Cancelled' { $bg = [System.Drawing.Color]::FromArgb(130,130,130); $fg = $script:fgWhite }
                 'Pending'   { $bg = [System.Drawing.Color]::FromArgb(200,200,200); $fg = [System.Drawing.Color]::FromArgb(80,80,80) }
+                'N/A'       { $bg = [System.Drawing.Color]::FromArgb(236,236,236); $fg = [System.Drawing.Color]::FromArgb(150,150,150) }
             }
         }
         elseif ($colName -eq 'Verified') {
@@ -533,12 +556,14 @@ function Show-FlexDashboard {
         $pt  = $grid.PointToClient([System.Windows.Forms.Control]::MousePosition)
         $hit = $grid.HitTest($pt.X, $pt.Y)
         if ($hit.RowIndex -lt 0) { $e.Cancel = $true }
+        elseif ($grid.Rows[$hit.RowIndex].Tag.NotForHost) { $e.Cancel = $true }
     })
 
     $ctxReset.Add_Click({
         if ($grid.SelectedRows.Count -eq 0) { return }
         $row = $grid.SelectedRows[0]
         $tag = $row.Tag
+        if ($tag.NotForHost) { return }
         $result.Action = "ResetState"
         $result.ResetTargetOrder = [int]$tag.Order
         $form.Close()
@@ -605,13 +630,14 @@ function Show-FlexDashboard {
         # initial dashboard state (all rows Pending, none checked) would
         # otherwise produce $issueCount=0 and a misleading green
         # "Complete" button, allowing the operator to finalize an empty
-        # checklist with no execution behind it.
+        # checklist with no execution behind it. Rows for other hosts (N/A)
+        # are not an execution either.
         $hasExecuted = $false
         foreach ($row in $grid.Rows) {
             $isChecked = [bool]$row.Cells['Checked'].Value
             if ($isChecked) { $checkedCount++ }
             $st = "$($row.Cells['Status'].Value)"
-            if ($st -ne 'Pending') { $hasExecuted = $true }
+            if ($st -notin @('Pending', 'N/A')) { $hasExecuted = $true }
             # Errors and Partials are facts about an actual execution
             # outcome — count regardless of check state (operator cannot
             # mask a real failure by simply unchecking the row).
@@ -679,7 +705,7 @@ function Show-FlexDashboard {
         # Gate checkpoints are not executable; blocked rows are barred until
         # the upstream failure is cleared. The kernel enforces both too, so
         # this is the operator-facing guard.
-        if ($tag.IsGate) { return }
+        if ($tag.IsGate -or $tag.NotForHost) { return }
         if ($tag.Blocked) {
             [System.Windows.Forms.MessageBox]::Show(
                 "This module is blocked by an unsatisfied gate.`n`nResolve the Error / Partial module(s) above the gate and re-run them first.",
@@ -713,8 +739,9 @@ function Show-FlexDashboard {
         $flexState.BulkUpdating = $true
         try {
             foreach ($row in $grid.Rows) {
-                # Gate checkpoints and gate-blocked rows are never bulk-selected.
-                if ($row.Tag.IsGate -or $row.Tag.Blocked) {
+                # Gate checkpoints, gate-blocked rows and rows for other
+                # hosts are never bulk-selected.
+                if ($row.Tag.IsGate -or $row.Tag.Blocked -or $row.Tag.NotForHost) {
                     $row.Cells['Checked'].Value = $false
                     continue
                 }
@@ -789,7 +816,7 @@ function Show-FlexDashboard {
         foreach ($row in $grid.Rows) {
             $isChecked = [bool]$row.Cells['Checked'].Value
             $st = "$($row.Cells['Status'].Value)"
-            if ($st -ne 'Pending') { $hasExecuted = $true }
+            if ($st -notin @('Pending', 'N/A')) { $hasExecuted = $true }
             $isIssue = $false
             if ($st -eq 'Error' -or $st -eq 'Partial') {
                 $isIssue = $true

@@ -16,6 +16,17 @@
 ## [Unreleased]
 
 ### Added
+- kernel/common.ps1, kernel/main.ps1, apps/fabriq_operator, profiles (kernel 3.8.0 → 3.9.0 / MINOR): **プロファイルの行を、
+  選んだ PC によって動かし分ける任意の列 `HostGroup` を追加**。`hostlist.csv` の `HostGroup` に PC が持つ名前を `;` 区切りで
+  書き、プロファイルの行の `HostGroup` に名前を 1 つ書くと、その名前を持つ PC だけで動く。空の行は全台で動く。
+  - 列のない今までの CSV は、動きが変わらない。
+  - 対象でない行は Skipped と記録し、FlexProfile では選べない。HTML チェックリストでは `N/A` とし、件数と判定に入れない。
+    実行結果が残っている行は、対象でなくなってもその結果を出す（失敗が N/A に隠れない）。
+  - 次の場合は始める前に止める: `hostlist.csv` に列がない、1 行に名前が 2 つ以上ある、`__AUTO_to_<User>__` 以外の
+    特殊マーカーの行に名前がある。3.8.0 以前のカーネルが書いた再開の記録から続けるときも止め、記録は消さない。
+  - 環境変数 `SELECTED_HOST_GROUP` を追加。PC を選ぶ画面にも、列があるときだけ `HostGroup` を出す。
+  - **注意**: 3.8.0 以前のカーネルはこの列を無視し、全行を全台で動かす。
+  - テスト tests/kernel/HostGroup.tests.ps1 を追加。
 - modules/standard/generic_process_runner (v1.2.2 → v1.3.0 / MINOR): **`process_list.csv` に任意の列 `Required` を追加**。
   `1` の行は、EXE が見つからない（`ExecutablePath` が空欄の場合を含む）ときに Skipped ではなく失敗に数える。これまでは、
   ほかの行が成功していると全体が Success になり、抜けたことが結果から分からなかった。
@@ -24,6 +35,9 @@
   - テスト tests/modules/generic_process_runner/RequiredRows.tests.ps1 を追加。
 
 ### Changed
+- kernel/common.ps1: **HTML チェックリストの説明文を、`ScriptPath` ではなく `Order` で引くようにした**。同じモジュールを
+  2 行に分けると、両方に後の行の `Description` が出ていた。`ScriptPath` を `/` 区切りで書いたプロファイルでは説明文が
+  出ていなかったが、これも出るようになる。
 - modules/standard/printer_driver_config (v1.4.0 → v1.5.0 / MINOR): **`printer_config` が、登録済みのプリンターを一覧の内容に
   合わせて直すようにした**。これまでは同じ名前のプリンターがあると、ポートやドライバーが違っていても Skipped
   （Verified=False）で終わり、流し直しても直らなかった。

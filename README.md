@@ -1,4 +1,4 @@
-# Fabriq ver3.8
+# Fabriq ver3.9
 
 **Manifeste du Surkitinisme**
 
@@ -188,6 +188,7 @@ Order,ScriptPath,Enabled,Description,Segment,ErrorMode,Group
 | `Segment` | 同モジュールを設定値別に呼び分ける際のセグメント名（省略可。`_list.csv` 側の `Segment` 列と厳密マッチ） |
 | `ErrorMode` | AutoPilot 実行時のエラー処理ポリシー（省略=ダイアログ確認 / `skip`=自動スキップ / `retry`=最大 5 回自動リトライ） |
 | `Group` | 任意。FlexProfile ダッシュボードの **Groups バー**で `[Run: <Group>]` ボタンとして集約される名前。kernel 3.2.0 以降 |
+| `HostGroup` | 任意。名前を 1 つ書くと、`hostlist.csv` の `HostGroup` にその名前がある PC だけで動く行になる（省略=全台）。モジュールの行と `__AUTO_to_<User>__` の行に書ける。kernel 3.9.0 以降（[詳細](#hostlistcsv)） |
 
 **特殊マーカー:**
 
@@ -320,6 +321,13 @@ AdminID,OldPCName,NewPCName,EthernetIP,EthernetSubnet,EthernetGateway,...,Printe
 ```
 
 機密性のあるフィールドは Fabriq Studio で `ENC:<Base64>` 形式に暗号化できます。実行時は `Import-ModuleCsv` がマスターパスフレーズで透過的に復号します。
+
+**一部の PC だけで動く行（`HostGroup`、kernel 3.9.0 以降）**: `hostlist.csv` に任意の列 `HostGroup` を足し、PC が持つ名前を `;` で区切って書きます（例: `GroupA;GroupB`）。プロファイルの行の `HostGroup` に名前を 1 つ書くと、その名前を持つ PC だけで動きます。前後の空白と、大文字・小文字の違いは無視します。
+
+- 対象でない行は、FlexProfile では灰色になって選べず、チェックリストでは `N/A` になって件数にも判定にも入りません（実行した結果が残っている行は、その結果を出します）。
+- 次の場合は、プロファイルを始める前にエラーで止まります: `hostlist.csv` に `HostGroup` 列がない / 1 行に名前を 2 つ以上書いた / `__AUTO_to_<User>__` 以外の特殊マーカーの行に名前を書いた。
+- 値は PC を選んだときに決まり、再起動のあとも引き継ぎます。`hostlist.csv` を直したら、**New Session** で PC を選び直してください。
+- kernel 3.8.0 以前は `HostGroup` 列を無視し、すべての行を全台で動かします。
 
 ### プロファイル別データオーバーレイ
 

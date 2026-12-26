@@ -1,5 +1,5 @@
 ﻿# ========================================
-# Easy Kitting Batch - Common Function Library v3.8.0
+# Easy Kitting Batch - Common Function Library v3.9.0
 # ========================================
 
 # ----------------------------------------
@@ -3088,13 +3088,15 @@ function Export-HtmlChecklist {
     # ----------------------------------------
     # Read profile CSV Description column (supplemental)
     # ----------------------------------------
+    # Keyed by Order, not by ScriptPath: a profile may run the same module
+    # in several rows, each with a description of its own.
     $descriptionMap = @{}
     if (-not [string]::IsNullOrEmpty($ProfilePath) -and (Test-Path $ProfilePath)) {
         try {
             $profileRows = @(Import-Csv $ProfilePath -Encoding Default)
             foreach ($row in $profileRows) {
-                if ($row.ScriptPath -and $row.Description) {
-                    $descriptionMap[$row.ScriptPath.Trim()] = $row.Description
+                if ($row.Order -and $row.Description) {
+                    $descriptionMap["$([int]$row.Order)"] = $row.Description
                 }
             }
         }
@@ -3114,6 +3116,7 @@ function Export-HtmlChecklist {
     $errorTotal     = 0
     $notRunTotal    = 0
     $gateRowTotal   = 0
+    $naRowTotal     = 0
     # Module-level Post-Apply Verification failure (Verified=False on any
     # row). Feeds the overall OK/NG verdict so a Success+Verified=FAIL run
     # cannot ship with an "OK" headline (aligned with __GATE__ semantics,
@@ -3130,8 +3133,7 @@ function Export-HtmlChecklist {
         $isGateRow = (($module.PSObject.Properties.Name -contains '_IsGate') -and [bool]$module._IsGate) -or ("$($module.MenuName)" -eq '[GATE]')
         if ($isGateRow) {
             $gateRowTotal++
-            $gateRelPath = if ($module.RelativePath) { $module.RelativePath } else { "" }
-            $gateDesc    = if ($descriptionMap.ContainsKey($gateRelPath)) { [System.Web.HttpUtility]::HtmlEncode($descriptionMap[$gateRelPath]) } else { "" }
+            $gateDesc    = if ($descriptionMap.ContainsKey("$($module.Order)")) { [System.Web.HttpUtility]::HtmlEncode($descriptionMap["$($module.Order)"]) } else { "" }
             $rowsHtml += @"
         <tr class="marker-row">
             <td class="col-order">$($module.Order)</td>
@@ -3168,6 +3170,27 @@ function Export-HtmlChecklist {
                 $candOrder = if ($null -ne $_.Order) { [int]$_.Order } else { 0 }
                 return ($candOrder -eq 0)
             } | Select-Object -Last 1
+        }
+
+        # Not meant for this host (HostGroup): neutral and not counted, like
+        # a gate row. Otherwise the checklist would stay "Incomplete".
+        $rowStatus   = if ($null -ne $result) { "$($result.Status)" } else { "" }
+        $rowVerified = if ($null -ne $result) { $result.Verified } else { $null }
+        if (Test-FabriqRowNotApplicable -Module $module -Status $rowStatus -Verified $rowVerified) {
+            $naRowTotal++
+            $naDesc = if ($descriptionMap.ContainsKey("$($module.Order)")) { [System.Web.HttpUtility]::HtmlEncode($descriptionMap["$($module.Order)"]) } else { "" }
+            $rowsHtml += @"
+        <tr class="marker-row">
+            <td class="col-order">$($module.Order)</td>
+            <td class="col-name">$([System.Web.HttpUtility]::HtmlEncode($module.MenuName))$(if($naDesc){"<br><span class='desc'>$naDesc</span>"})</td>
+            <td class="col-cat">$([System.Web.HttpUtility]::HtmlEncode($module.Category))</td>
+            <td class="col-status"><span class="badge gate">N/A</span></td>
+            <td class="col-status"><span class="badge gate">&mdash;</span></td>
+            <td class="col-time">-</td>
+            <td class="col-msg">$([System.Web.HttpUtility]::HtmlEncode("Not for this host (HostGroup: $($module._HostGroup))"))</td>
+        </tr>
+"@
+            continue
         }
 
         $statusLabel = "Not Run"
@@ -3218,8 +3241,7 @@ function Export-HtmlChecklist {
         }
 
         # Description from profile CSV, fallback to MenuName
-        $relPath = if ($module.RelativePath) { $module.RelativePath } else { "" }
-        $desc    = if ($descriptionMap.ContainsKey($relPath)) { [System.Web.HttpUtility]::HtmlEncode($descriptionMap[$relPath]) } else { "" }
+        $desc    = if ($descriptionMap.ContainsKey("$($module.Order)")) { [System.Web.HttpUtility]::HtmlEncode($descriptionMap["$($module.Order)"]) } else { "" }
 
         # Marker row (RESTART / REEXPLORER etc.) - lighter styling
         $isMarker   = $module.MenuName -match '^\[.+\]$'
@@ -3429,7 +3451,7 @@ $vPrtRows      </tbody>
     <span class="chip chip-skip">Skip $skipTotal</span>
     <span class="chip chip-ng">NG $errorTotal</span>
     <span class="chip chip-notrun">Not Run $notRunTotal</span>
-    <span style="margin-left:auto; font-size:11px; color:#888;">Total: $($DefinedModules.Count - $gateRowTotal) items</span>
+    <span style="margin-left:auto; font-size:11px; color:#888;">Total: $($DefinedModules.Count - $gateRowTotal - $naRowTotal) items$(if ($naRowTotal -gt 0) { " (N/A: $naRowTotal)" })</span>
   </div>
 
 $verifyNetSectionHtml
@@ -3480,7 +3502,7 @@ $rowsHtml      </tbody>
     </div>
   </div>
 
-  <div class="footer">Generated by Fabriq ver3.8 &mdash; $generatedAt</div>
+  <div class="footer">Generated by Fabriq ver3.9 &mdash; $generatedAt</div>
 </div>
 </body>
 </html>
@@ -3803,7 +3825,10 @@ function Save-ResumeState {
         "SELECTED_KANRI_NO", "SELECTED_OLD_PCNAME", "SELECTED_NEW_PCNAME",
         "SELECTED_ETH_IP", "SELECTED_ETH_SUBNET", "SELECTED_ETH_GATEWAY",
         "SELECTED_WIFI_IP", "SELECTED_WIFI_SUBNET", "SELECTED_WIFI_GATEWAY",
-        "SELECTED_DNS1", "SELECTED_DNS2", "SELECTED_DNS3", "SELECTED_DNS4"
+        "SELECTED_DNS1", "SELECTED_DNS2", "SELECTED_DNS3", "SELECTED_DNS4",
+        # Without these two the rows left after the restart would be judged
+        # differently from the rows before it.
+        "SELECTED_HOST_GROUP", "FABRIQ_HOST_GROUP_COLUMN"
         # SELECTED_PIN is deliberately NOT snapshotted here - it would
         # persist as plaintext in resume_state.json across the reboot.
         # It is DPAPI-protected into the ProtectedPin field below
@@ -4077,6 +4102,7 @@ function Reset-FabriqState {
         "SELECTED_ETH_IP", "SELECTED_ETH_SUBNET", "SELECTED_ETH_GATEWAY",
         "SELECTED_WIFI_IP", "SELECTED_WIFI_SUBNET", "SELECTED_WIFI_GATEWAY",
         "SELECTED_DNS1", "SELECTED_DNS2", "SELECTED_DNS3", "SELECTED_DNS4",
+        "SELECTED_HOST_GROUP", "FABRIQ_HOST_GROUP_COLUMN",
         "SELECTED_PIN", "FABRIQ_WORKER_NAME", "FABRIQ_SEGMENT",
         "FABRIQ_AUTOLOGON_USER", "FABRIQ_PROFILE_DATA_DIR"
     )
@@ -4422,6 +4448,8 @@ function Resolve-ProfileModules {
                 $moduleWithOrder | Add-Member -NotePropertyName "_Segment" -NotePropertyValue $segmentValue
                 $groupValue = if ($entry.PSObject.Properties.Name -contains 'Group') { "$($entry.Group)".Trim() } else { "" }
                 $moduleWithOrder | Add-Member -NotePropertyName "_Group" -NotePropertyValue $groupValue
+                $hostGroupValue = if ($entry.PSObject.Properties.Name -contains 'HostGroup') { "$($entry.HostGroup)".Trim() } else { "" }
+                $moduleWithOrder | Add-Member -NotePropertyName "_HostGroup" -NotePropertyValue $hostGroupValue
                 if ($IncludeDisabled) {
                     $moduleWithOrder | Add-Member -NotePropertyName "_IsCheckedDefault" -NotePropertyValue ($entry.Enabled -eq "1")
                 }
@@ -4489,6 +4517,13 @@ function Resolve-ProfileModules {
             $groupValue = if ($entry.PSObject.Properties.Name -contains 'Group') { "$($entry.Group)".Trim() } else { "" }
             $moduleWithOrder | Add-Member -NotePropertyName "_Group" -NotePropertyValue $groupValue
 
+            # HostGroup: the row runs only on hosts that carry this name.
+            # Deliberately not shown in MenuName, which identifies results.
+            # Marker rows never get it: Test-FabriqProfileHostGroup refuses
+            # a profile whose marker row has a value.
+            $hostGroupValue = if ($entry.PSObject.Properties.Name -contains 'HostGroup') { "$($entry.HostGroup)".Trim() } else { "" }
+            $moduleWithOrder | Add-Member -NotePropertyName "_HostGroup" -NotePropertyValue $hostGroupValue
+
             # Default checkbox state for FlexProfile (only when -IncludeDisabled).
             # Reflects the CSV's original Enabled value at load time.
             if ($IncludeDisabled) {
@@ -4508,6 +4543,84 @@ function Resolve-ProfileModules {
         AutoPilot        = $autoPilot
         AutoPilotWaitSec = $autoPilotWaitSec
     }
+}
+
+function Get-FabriqHostGroupVerdict {
+    # The one place that decides whether a profile row is meant for the
+    # selected host. Used by batch execution, the FlexProfile dashboard and
+    # the HTML checklist.
+    #
+    #   Applies       - no HostGroup, or the host carries the name
+    #   NotApplicable - the host does not carry the name
+    #   Unknown       - cannot be judged: the selected host has no HostGroup
+    #                   column, or the value holds several names
+    #
+    # Callers run only 'Applies' and leave out only 'NotApplicable', so an
+    # 'Unknown' row neither runs nor disappears from the checklist.
+    param([Parameter(Mandatory)]$Module)
+
+    $target = if ($Module.PSObject.Properties.Name -contains '_HostGroup') { "$($Module._HostGroup)".Trim() } else { "" }
+    if ($target.Length -eq 0) { return 'Applies' }
+
+    # An empty environment variable does not exist, so SELECTED_HOST_GROUP
+    # alone cannot tell "no column" from "empty cell".
+    if ($env:FABRIQ_HOST_GROUP_COLUMN -ne '1' -or $target.Contains(';')) { return 'Unknown' }
+
+    foreach ($name in "$($env:SELECTED_HOST_GROUP)".Split(';')) {
+        if ([string]::Equals($name.Trim(), $target, [System.StringComparison]::OrdinalIgnoreCase)) { return 'Applies' }
+    }
+    return 'NotApplicable'
+}
+
+function Test-FabriqRowNotApplicable {
+    # Whether a row is shown as N/A and left out of the counts. A recorded
+    # outcome is never hidden: when the profile was edited after a row had
+    # failed, that failure must still reach the checklist.
+    param(
+        [Parameter(Mandatory)]$Module,
+        # Recorded status of the row, "" when there is none.
+        [string]$Status = "",
+        # $true / $false / $null, as recorded.
+        $Verified = $null
+    )
+    if ((Get-FabriqHostGroupVerdict -Module $Module) -ne 'NotApplicable') { return $false }
+    if ($Verified -eq $false) { return $false }
+    return ($Status -in @('', 'Pending', 'Skipped', 'Skip'))
+}
+
+function Test-FabriqProfileHostGroup {
+    # Checks the HostGroup column of a profile before anything runs. Shows
+    # every problem and returns $false when the profile must not start.
+    #
+    # Reads the CSV itself, because __AUTOPILOT__ / __ASYNC__ rows are gone
+    # after Resolve-ProfileModules. Enabled=0 rows count too: FlexProfile
+    # shows them and can run them. A file that cannot be read returns $true;
+    # rows resolved earlier are still judged one by one.
+    param([Parameter(Mandatory)][string]$ProfilePath)
+
+    try { $entries = @(Import-Csv $ProfilePath -Encoding Default) } catch { return $true }
+
+    $isUsed = $false
+    $problems = @()
+    foreach ($entry in $entries) {
+        if ($entry.PSObject.Properties.Name -notcontains 'HostGroup') { break }
+        $value = "$($entry.HostGroup)".Trim()
+        if ($value.Length -eq 0) { continue }
+        $isUsed = $true
+        $path = "$($entry.ScriptPath)".Trim()
+        if ($path -match '^__(RESTART|REEXPLORER|GATE|AUTOPILOT|ASYNC)__$') {
+            $problems += "Order $($entry.Order): $path cannot have a HostGroup ('$value')"
+        }
+        elseif ($value.Contains(';')) {
+            $problems += "Order $($entry.Order): only one HostGroup name is allowed per row ('$value')"
+        }
+    }
+    if ($isUsed -and $env:FABRIQ_HOST_GROUP_COLUMN -ne '1') {
+        $problems += "The profile uses HostGroup, but the selected host has none: hostlist.csv had no HostGroup column when the host was selected, or the session was started by a kernel older than 3.9.0. Check hostlist.csv and select the host again with [New Session]."
+    }
+
+    foreach ($p in $problems) { Show-Error "[HOSTGROUP] $p" }
+    return ($problems.Count -eq 0)
 }
 
 function Get-FabriqGateBarrier {

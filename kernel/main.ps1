@@ -1,6 +1,6 @@
 # ========================================
 #
-# Fabriq ver3.8 - Manifeste du Surkitinisme -
+# Fabriq ver3.9 - Manifeste du Surkitinisme -
 #
 # ========================================
 
@@ -195,6 +195,12 @@ function Set-SelectedHostEnvironment {
         Register-FabriqSecret -Value $env:SELECTED_PIN
     }
 
+    # HostGroup names of this host, separated by ";". Taken literally: ENC:
+    # and __SELF__ have no meaning here. The second variable records that the
+    # column exists, because an empty value removes the first one.
+    $env:SELECTED_HOST_GROUP = "$($SelectedHost.'HostGroup')"
+    $env:FABRIQ_HOST_GROUP_COLUMN = if ($SelectedHost.PSObject.Properties.Name -contains 'HostGroup') { '1' } else { $null }
+
     for ($i = 1; $i -le 10; $i++) {
         # CSV headers like: Printer1Name, Printer1Driver, Printer1Port
         $nameKey   = "Printer$($i)Name"
@@ -346,6 +352,17 @@ function Invoke-BatchExecution {
         [int[]]$SelectedOrders = @(),
         [hashtable]$ModuleStates = @{}
     )
+
+    # HostGroup: refuse the whole profile rather than skip rows that cannot
+    # be judged. The resume paths check this themselves first, because
+    # resume_state.json has to survive a refusal there.
+    if (-not [string]::IsNullOrEmpty($ProfilePath) -and -not (Test-FabriqProfileHostGroup -ProfilePath $ProfilePath)) {
+        $script:LastBatchResults = @()
+        Show-Error "The profile was not started. No module was executed."
+        Add-ExecutionResult -Operation "[HOSTGROUP]" -Status "Error" -Message "Profile not started: HostGroup check failed" -Order 0 -ProfileName $ProfileName
+        $null = Write-ExecutionHistory -ModuleName "[HOSTGROUP]" -Category "System" -Status "Error" -Message "Profile not started: HostGroup check failed" -Order 0 -ProfileName $ProfileName
+        return
+    }
 
     # AutoPilot: set global flag (Profile scope, reset in finally)
     if ($AutoPilot) {
@@ -504,6 +521,37 @@ function Invoke-BatchExecution {
         if ($module._IsGate) {
             Show-BatchProgress -Current $current -Total $total -ItemName "[GATE]"
             Show-Info "[GATE] checkpoint at Order $($module.Order)"
+            continue
+        }
+
+        # HostGroup: a row for other hosts is recorded as Skipped. A row that
+        # cannot be judged is an Error; it only gets here when the profile
+        # CSV could not be read by the check at the start.
+        $hostGroupVerdict = Get-FabriqHostGroupVerdict -Module $module
+        if ($hostGroupVerdict -ne 'Applies') {
+            Show-BatchProgress -Current $current -Total $total -ItemName $module.MenuName
+            if ($hostGroupVerdict -eq 'NotApplicable') {
+                $hgStatus  = "Skipped"
+                $hgMessage = "Not for this host (HostGroup: $($module._HostGroup))"
+                Show-Skip "$($module.MenuName): $hgMessage"
+            }
+            else {
+                $hgStatus  = "Error"
+                $hgMessage = "Not executed: HostGroup '$($module._HostGroup)' cannot be judged for the selected host"
+                Show-Error "$($module.MenuName): $hgMessage"
+            }
+            Add-ExecutionResult -Operation $module.MenuName -Status $hgStatus -Message $hgMessage -Order $module.Order -ProfileName $ProfileName
+            $null = Write-ExecutionHistory -ModuleName $module.MenuName -Category $module.Category -Status $hgStatus -Message $hgMessage -Order $module.Order -ProfileName $ProfileName
+            $completedResults += @{
+                ProfileName = $ProfileName
+                Order    = $module.Order
+                MenuName = $module.MenuName
+                Status   = $hgStatus
+                Verified = $null
+                Message  = $hgMessage
+            }
+            $statusByOrder[[int]$module.Order] = $hgStatus
+            $verifiedByOrder[[int]$module.Order] = $null
             continue
         }
 
@@ -885,6 +933,14 @@ function Invoke-FlexProfileLoop {
     $exitInner = $false
 
     while (-not $exitInner) {
+        # Checked every time the dashboard opens, so an edit made while the
+        # profile is open is caught too. resume_state.json is left alone.
+        if (-not (Test-FabriqProfileHostGroup -ProfilePath $ProfilePath)) {
+            Show-Error "FlexProfile: the profile was not opened: $ProfileName"
+            Wait-KeyPress
+            break
+        }
+
         Write-StatusFile -Phase "idle"
         Hide-ConsoleWindow
 
@@ -1445,7 +1501,7 @@ Start-Transcript -Path $logFile -Append | Out-Null
 
 Write-Host ""
 Show-Separator
-Write-Host "Fabriq ver3.8 - Manifeste du Surkitinisme - " -ForegroundColor Green
+Write-Host "Fabriq ver3.9 - Manifeste du Surkitinisme - " -ForegroundColor Green
 Show-Separator
 Write-Host ""
 Show-Info "Log file: $logFile"
@@ -1843,8 +1899,13 @@ if ($isResuming -and -not $isFlexResuming) {
 
         # Fail-closed: a profile data folder that was active before the
         # restart must still exist, otherwise the remaining modules would
-        # silently apply module-dir CSVs. State file is kept for retry.
-        if (Test-FabriqResumeDataDir -ResumeState $resumeState) {
+        # silently apply module-dir CSVs. Likewise the HostGroup rows must
+        # be judgeable (a state file older than 3.9.0 has no host names).
+        # State file is kept for retry.
+        $resumeAbortReason = if (-not (Test-FabriqResumeDataDir -ResumeState $resumeState)) { "profile data folder missing" }
+                             elseif (-not (Test-FabriqProfileHostGroup -ProfilePath $resumeState.ProfilePath)) { "HostGroup check failed" }
+                             else { "" }
+        if (-not $resumeAbortReason) {
             Invoke-BatchExecution -SelectedModules $remainingModules `
                 -AutoPilot:$resumeAutoPilot `
                 -AutoPilotWaitSec $resumeAutoPilotWaitSec `
@@ -1856,12 +1917,12 @@ if ($isResuming -and -not $isFlexResuming) {
             Remove-ResumeState
         }
         else {
-            Show-Warning "Remaining modules were NOT executed. Restore the profile data folder and relaunch Fabriq to resume."
+            Show-Warning "Remaining modules were NOT executed ($resumeAbortReason). Fix the problem above and relaunch Fabriq to resume."
             # Record the abort as an Error so the completion banner, checklist
             # and history reflect it instead of reporting a clean completion
             # (same recording pattern as the RunOnce failure in Invoke-BatchExecution).
-            Add-ExecutionResult -Operation "[RESTART]" -Status "Error" -Message "Resume aborted: profile data folder missing (remaining modules not executed)" -Order $restartOrder -ProfileName $resumeState.ProfileName
-            $null = Write-ExecutionHistory -ModuleName "[RESTART]" -Category "System" -Status "Error" -Message "Resume aborted: profile data folder missing (remaining modules not executed)" -Order $restartOrder -ProfileName $resumeState.ProfileName
+            Add-ExecutionResult -Operation "[RESTART]" -Status "Error" -Message "Resume aborted: $resumeAbortReason (remaining modules not executed)" -Order $restartOrder -ProfileName $resumeState.ProfileName
+            $null = Write-ExecutionHistory -ModuleName "[RESTART]" -Category "System" -Status "Error" -Message "Resume aborted: $resumeAbortReason (remaining modules not executed)" -Order $restartOrder -ProfileName $resumeState.ProfileName
         }
 
         # Post-profile completion (same logic as [P] handler)
@@ -1967,8 +2028,11 @@ if ($isFlexResuming) {
 
             # 3.1.5: -FinalizeOnComplete:$false. Operator presses [Complete]
             # on the dashboard reopen below.
-            # Fail-closed guard for the profile data folder (see Linear path).
-            if (Test-FabriqResumeDataDir -ResumeState $resumeState) {
+            # Fail-closed guards (see Linear path).
+            $resumeAbortReason = if (-not (Test-FabriqResumeDataDir -ResumeState $resumeState)) { "profile data folder missing" }
+                                 elseif (-not (Test-FabriqProfileHostGroup -ProfilePath $resumeState.ProfilePath)) { "HostGroup check failed" }
+                                 else { "" }
+            if (-not $resumeAbortReason) {
                 Invoke-BatchExecution -SelectedModules $flexRemaining `
                     -AutoPilot:$true `
                     -AutoPilotWaitSec   $flexResumeWaitSec `
@@ -1982,10 +2046,10 @@ if ($isFlexResuming) {
                 # Invoke-BatchExecution removes resume_state on natural completion.
             }
             else {
-                Show-Warning "Remaining modules were NOT executed. Restore the profile data folder and relaunch Fabriq to resume (dashboard reopens below)."
+                Show-Warning "Remaining modules were NOT executed ($resumeAbortReason). Fix the problem above and relaunch Fabriq to resume."
                 # Record the abort as an Error (see the Linear path above).
-                Add-ExecutionResult -Operation "[RESTART]" -Status "Error" -Message "Resume aborted: profile data folder missing (remaining modules not executed)" -Order $flexRestartOrder -ProfileName $resumeState.ProfileName
-                $null = Write-ExecutionHistory -ModuleName "[RESTART]" -Category "System" -Status "Error" -Message "Resume aborted: profile data folder missing (remaining modules not executed)" -Order $flexRestartOrder -ProfileName $resumeState.ProfileName
+                Add-ExecutionResult -Operation "[RESTART]" -Status "Error" -Message "Resume aborted: $resumeAbortReason (remaining modules not executed)" -Order $flexRestartOrder -ProfileName $resumeState.ProfileName
+                $null = Write-ExecutionHistory -ModuleName "[RESTART]" -Category "System" -Status "Error" -Message "Resume aborted: $resumeAbortReason (remaining modules not executed)" -Order $flexRestartOrder -ProfileName $resumeState.ProfileName
             }
 
             # Operator returns to a dashboard already flagged for finalize
