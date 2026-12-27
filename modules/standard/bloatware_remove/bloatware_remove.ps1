@@ -16,6 +16,10 @@
 #   in the registry are automatically skipped.
 # - MatchPattern supports wildcards (-like operator).
 #   If omitted, DisplayName is used for exact match.
+# - An app counts as removed when its registry entry is
+#   gone. The exit code alone does not decide: some
+#   uninstallers return another code after a success,
+#   others return 0 before (or without) removing anything.
 # ========================================
 
 Write-Host ""
@@ -55,63 +59,27 @@ function Invoke-QuoteUninstallPath {
 }
 
 
+. (Join-Path $PSScriptRoot 'lib\UninstallRegistry.ps1')
+
+# How long an entry may stay after an uninstaller that returned 0. Some hand
+# the work to another process and return at once.
+$removalWaitSeconds = 30
+
+
 # ========================================
-# Helper: Find matching apps in registry
-# Scans HKLM 64-bit and 32-bit Uninstall hives
-# for apps whose DisplayName matches the given
-# pattern. Performs DisplayName deduplication
-# across both hives.
+# Helper: What one CSV row means
 # ========================================
-function Find-RegistryUninstallEntry {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Pattern,
-        [switch]$ExactMatch
-    )
-
-    $regPaths = @(
-        @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*";             Arch = "64bit" }
-        @{ Path = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"; Arch = "32bit" }
-    )
-
-    $results   = @()
-    $seenNames = @{}
-
-    foreach ($rp in $regPaths) {
-        $entries = @(Get-ItemProperty $rp.Path -ErrorAction SilentlyContinue)
-        foreach ($entry in $entries) {
-            if ([string]::IsNullOrWhiteSpace($entry.DisplayName)) { continue }
-            if ($seenNames.ContainsKey($entry.DisplayName))       { continue }
-
-            $matched = if ($ExactMatch) {
-                $entry.DisplayName -eq $Pattern
-            } else {
-                $entry.DisplayName -like $Pattern
-            }
-
-            if (-not $matched) { continue }
-            $seenNames[$entry.DisplayName] = $true
-
-            $regKey = $entry.PSPath `
-                -replace 'Microsoft\.PowerShell\.Core\\Registry::HKEY_LOCAL_MACHINE', 'HKLM:' `
-                -replace 'Microsoft\.PowerShell\.Core\\Registry::HKEY_CURRENT_USER',  'HKCU:'
-
-            $results += [PSCustomObject]@{
-                DisplayName          = $entry.DisplayName
-                Publisher            = if ($entry.Publisher)            { $entry.Publisher }            else { "" }
-                DisplayVersion       = if ($entry.DisplayVersion)       { $entry.DisplayVersion }       else { "" }
-                Architecture         = $rp.Arch
-                WindowsInstaller     = if ($entry.WindowsInstaller)     { "$($entry.WindowsInstaller)" } else { "0" }
-                QuietUninstallString = if ($entry.QuietUninstallString) { $entry.QuietUninstallString } else { "" }
-                UninstallString      = if ($entry.UninstallString)      { $entry.UninstallString }      else { "" }
-                NoRemove             = if ($entry.NoRemove)             { "$($entry.NoRemove)" }        else { "0" }
-                SystemComponent      = if ($entry.SystemComponent)      { "$($entry.SystemComponent)" } else { "0" }
-                RegistryKey          = $regKey
-            }
-        }
+function Get-RowTarget {
+    param($Item)
+    $hasPattern = -not [string]::IsNullOrWhiteSpace($Item.MatchPattern)
+    $search     = if ($hasPattern) { $Item.MatchPattern } else { $Item.DisplayName }
+    $tooBroad   = $hasPattern -and (Test-WildcardOnly $search)
+    [PSCustomObject]@{
+        Label    = if ($Item.Description) { $Item.Description } else { $Item.DisplayName }
+        Pattern  = $search
+        TooBroad = $tooBroad
+        Entries  = @(if (-not $tooBroad -and $search) { Find-UninstallEntry -Pattern $search -ExactMatch:(-not $hasPattern) })
     }
-
-    return $results
 }
 
 
@@ -150,26 +118,32 @@ Write-Host "----------------------------------------" -ForegroundColor White
 Write-Host ""
 
 foreach ($item in $enabledItems) {
-    $displayLabel = if ($item.Description) { $item.Description } else { $item.DisplayName }
-    $pattern      = if (-not [string]::IsNullOrWhiteSpace($item.MatchPattern)) { $item.MatchPattern } else { $null }
-    $useExact     = ($null -eq $pattern)
-    $searchKey    = if ($useExact) { $item.DisplayName } else { $pattern }
+    $row = Get-RowTarget $item
 
-    $regMatches = @(Find-RegistryUninstallEntry -Pattern $searchKey -ExactMatch:$useExact)
-
-    if ($regMatches.Count -eq 0) {
-        Write-Host "  [NOT FOUND] $displayLabel" -ForegroundColor DarkGray
+    if ($row.TooBroad) {
+        Write-Host "  [INVALID] $($row.Label)" -ForegroundColor Red
+        Write-Host "    MatchPattern '$($row.Pattern)' would match every app" -ForegroundColor DarkGray
+        Write-Host ""
+        continue
+    }
+    if ($row.Entries.Count -eq 0) {
+        Write-Host "  [NOT FOUND] $($row.Label)" -ForegroundColor DarkGray
         Write-Host "    (Not installed or already removed)" -ForegroundColor DarkGray
         Write-Host ""
         continue
     }
 
-    foreach ($reg in $regMatches) {
+    foreach ($reg in $row.Entries) {
         # Safety skip flags from live registry
-        if ($reg.NoRemove -eq "1" -or $reg.SystemComponent -eq "1") {
-            $reason = if ($reg.NoRemove -eq "1") { "NoRemove=1" } else { "SystemComponent=1" }
+        if ($reg.Protected) {
             Write-Host "  [SKIP] $($reg.DisplayName)" -ForegroundColor DarkGray
-            Write-Host "    Reason: $reason" -ForegroundColor DarkGray
+            Write-Host "    Reason: $($reg.Protected)" -ForegroundColor DarkGray
+            Write-Host ""
+            continue
+        }
+        if ($reg.Scope -eq 'User') {
+            Write-Host "  [USER ONLY] $($reg.DisplayName)" -ForegroundColor Yellow
+            Write-Host "    Installed for the current user only; it will not be removed" -ForegroundColor DarkGray
             Write-Host ""
             continue
         }
@@ -187,7 +161,7 @@ foreach ($item in $enabledItems) {
 
         Write-Host "  [INSTALLED] $($reg.DisplayName)" -ForegroundColor Yellow
         Write-Host "    Publisher: $($reg.Publisher)" -ForegroundColor DarkGray
-        Write-Host "    Version:   $($reg.DisplayVersion)" -ForegroundColor DarkGray
+        Write-Host "    Version:   $($reg.DisplayVersion) ($($reg.Architecture))" -ForegroundColor DarkGray
         Write-Host "    Method:    $method" -ForegroundColor DarkGray
         Write-Host ""
     }
@@ -214,44 +188,45 @@ $skipCount    = 0
 $failCount    = 0
 
 foreach ($item in $enabledItems) {
-    $displayLabel = if ($item.Description) { $item.Description } else { $item.DisplayName }
-    $pattern      = if (-not [string]::IsNullOrWhiteSpace($item.MatchPattern)) { $item.MatchPattern } else { $null }
-    $useExact     = ($null -eq $pattern)
-    $searchKey    = if ($useExact) { $item.DisplayName } else { $pattern }
-
-    Write-Host "----------------------------------------" -ForegroundColor White
-    Write-Host "Processing: $displayLabel" -ForegroundColor Cyan
-    Write-Host "----------------------------------------" -ForegroundColor White
-
     # Re-scan registry (do not cache; prior uninstall may have removed entries)
-    $regMatches = @(Find-RegistryUninstallEntry -Pattern $searchKey -ExactMatch:$useExact)
+    $row = Get-RowTarget $item
 
-    if ($regMatches.Count -eq 0) {
+    Write-Host "----------------------------------------" -ForegroundColor White
+    Write-Host "Processing: $($row.Label)" -ForegroundColor Cyan
+    Write-Host "----------------------------------------" -ForegroundColor White
+
+    if ($row.TooBroad) {
+        Show-Error "MatchPattern '$($row.Pattern)' would match every app. Nothing was removed for this row."
+        Write-Host ""
+        $failCount++
+        continue
+    }
+    if ($row.Entries.Count -eq 0) {
         Show-Skip "Not found in registry (already uninstalled or not present)"
         Write-Host ""
         $skipCount++
         continue
     }
 
-    foreach ($reg in $regMatches) {
+    foreach ($reg in $row.Entries) {
         # ----------------------------------------
         # Safety skip checks (from live registry)
         # ----------------------------------------
-        if ($reg.NoRemove -eq "1") {
-            Show-Skip "$($reg.DisplayName): NoRemove=1"
+        if ($reg.Protected) {
+            Show-Skip "$($reg.DisplayName): $($reg.Protected)"
             Write-Host ""
             $skipCount++
             continue
         }
-        if ($reg.SystemComponent -eq "1") {
-            Show-Skip "$($reg.DisplayName): SystemComponent=1"
+        if ($reg.Scope -eq 'User') {
+            Show-Warning "$($reg.DisplayName) is installed for the current user only. This module removes apps that are installed for all users."
             Write-Host ""
             $skipCount++
             continue
         }
 
-        # Idempotency: verify registry key still exists
-        if (-not (Test-Path $reg.RegistryKey)) {
+        # The uninstaller of an earlier entry may have removed this one too
+        if (-not (Test-UninstallEntry $reg)) {
             Show-Skip "$($reg.DisplayName): Already uninstalled (registry key not found)"
             Write-Host ""
             $skipCount++
@@ -270,7 +245,7 @@ foreach ($item in $enabledItems) {
             $useMethod = "quiet"
             $cmdString = $reg.QuietUninstallString
         } elseif ($reg.WindowsInstaller -eq "1" -and -not [string]::IsNullOrWhiteSpace($reg.UninstallString)) {
-            # Priority 2: MSI — extract GUID for silent uninstall
+            # Priority 2: MSI - extract GUID for silent uninstall
             if ($reg.UninstallString -match '\{[0-9A-Fa-f\-]+\}') {
                 $useMethod = "msi"
                 $msiGuid   = $Matches[0]
@@ -284,9 +259,9 @@ foreach ($item in $enabledItems) {
             $useMethod = "standard"
             $cmdString = $reg.UninstallString
         } else {
-            Show-Skip "$($reg.DisplayName): No uninstall string available"
+            Show-Error "$($reg.DisplayName): No uninstall string available"
             Write-Host ""
-            $skipCount++
+            $failCount++
             continue
         }
 
@@ -325,21 +300,41 @@ foreach ($item in $enabledItems) {
                 }
             }
 
-            switch ($proc.ExitCode) {
-                0 {
-                    Show-Success "$($reg.DisplayName) uninstalled successfully (ExitCode: 0)"
-                    $successCount++
+            # ----------------------------------------
+            # Judge by the registry entry, not by the exit code
+            # ----------------------------------------
+            $exitCode    = $proc.ExitCode
+            $needsReboot = $exitCode -in 3010, 1641
+            $isLeft      = Test-UninstallEntry $reg
+
+            if ($isLeft -and $exitCode -eq 0) {
+                Show-Info "The uninstaller has ended, but the app is still registered. Waiting up to $removalWaitSeconds seconds..."
+                $watch = [System.Diagnostics.Stopwatch]::StartNew()
+                while ($isLeft -and $watch.Elapsed.TotalSeconds -lt $removalWaitSeconds) {
+                    Start-Sleep -Seconds 1
+                    $isLeft = Test-UninstallEntry $reg
                 }
-                3010 {
-                    Show-Success "$($reg.DisplayName) uninstalled successfully (ExitCode: 3010)"
+            }
+
+            if ($isLeft -and -not $needsReboot) {
+                Show-Error "$($reg.DisplayName) is still installed (ExitCode: $exitCode)"
+                Show-Info "Check application logs for details."
+                $failCount++
+            }
+            else {
+                if ($isLeft) {
+                    Show-Warning "$($reg.DisplayName) is still registered until the PC restarts (ExitCode: $exitCode)"
+                }
+                else {
+                    Show-Success "$($reg.DisplayName) uninstalled successfully (ExitCode: $exitCode)"
+                    if ($exitCode -ne 0 -and -not $needsReboot) {
+                        Show-Warning "The uninstaller returned $exitCode, but the app is no longer registered."
+                    }
+                }
+                if ($needsReboot) {
                     Show-Warning "A reboot is required to complete the uninstallation."
-                    $successCount++
                 }
-                default {
-                    Show-Error "$($reg.DisplayName) completed with ExitCode: $($proc.ExitCode)"
-                    Show-Info "Check application logs for details."
-                    $failCount++
-                }
+                $successCount++
             }
         }
         catch {
@@ -362,21 +357,20 @@ $verifyPass = 0
 $verifyFail = 0
 
 foreach ($item in $enabledItems) {
-    $displayLabel = if ($item.Description) { $item.Description } else { $item.DisplayName }
-    $pattern      = if (-not [string]::IsNullOrWhiteSpace($item.MatchPattern)) { $item.MatchPattern } else { $null }
-    $useExact     = ($null -eq $pattern)
-    $searchKey    = if ($useExact) { $item.DisplayName } else { $pattern }
+    $row  = Get-RowTarget $item
+    $left = @($row.Entries | Where-Object { -not $_.Protected })
 
-    $remaining = @(Find-RegistryUninstallEntry -Pattern $searchKey -ExactMatch:$useExact |
-        Where-Object { $_.NoRemove -ne "1" -and $_.SystemComponent -ne "1" })
-
-    if ($remaining.Count -eq 0) {
-        Write-Host "  [VERIFIED] $displayLabel (not found in registry)" -ForegroundColor Green
-        $verifyPass++
-    } else {
-        $names = ($remaining | ForEach-Object { $_.DisplayName }) -join ", "
-        Write-Host "  [VERIFY FAILED] $displayLabel (still installed: $names)" -ForegroundColor Red
+    if ($row.TooBroad) {
+        Write-Host "  [VERIFY FAILED] $($row.Label) (MatchPattern would match every app)" -ForegroundColor Red
         $verifyFail++
+    } elseif ($left.Count -gt 0) {
+        $names = ($left | ForEach-Object { "$($_.DisplayName) [$($_.Architecture)]" }) -join ", "
+        Write-Host "  [VERIFY FAILED] $($row.Label) (still installed: $names)" -ForegroundColor Red
+        $verifyFail++
+    } else {
+        $detail = if ($row.Entries.Count -gt 0) { "only protected entries are left" } else { "not found in registry" }
+        Write-Host "  [VERIFIED] $($row.Label) ($detail)" -ForegroundColor Green
+        $verifyPass++
     }
 }
 

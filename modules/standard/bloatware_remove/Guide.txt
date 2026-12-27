@@ -21,6 +21,10 @@ DisplayName / MatchPattern をキーにレジストリから動的にアンイ�
 ・1つのパターンで複数アプリにマッチした場合、全てアンインストールします
 ・省略した場合は DisplayName との完全一致で検索します
 ・例: McAfee* → McAfee LiveSafe, McAfee WebAdvisor 等が全てマッチ
+・[ ] を含むアプリ名はそのまま書けます（例: Sample App [x64]*）
+・* や ? だけのパターンは、全アプリが対象になるため実行しません（その行は失敗になります）
+・Microsoft* のような広いパターンは、必要なランタイムまで消すことがあります。
+  実行前の一覧で対象を確認してください
 
 ■ 前提条件
 ・管理者権限が必要です（Test-AdminPrivilege で自動チェック）
@@ -32,18 +36,32 @@ AutoPilot モードでは確認をスキップして CSV の設定を自動適�
 ■ 注意事項
 ・NoRemove=1 または SystemComponent=1 のアプリはレジストリの値から自動判定し、スキップされます
 ・アンインストール情報はレジストリから実行時に動的取得します（CSVにパスを記載する必要はありません）
+・同じ名前のアプリが 64bit と 32bit の両方にある場合は、両方を削除します
+・今のユーザーだけに入っているアプリ（OneDrive など）は削除しません。
+  警告を出し、Verified は FAIL になります
+・サイレント用の削除方法（QuietUninstallString）がないアプリは、通常のアンインストーラーを
+  そのまま起動します。操作画面が出るものは、閉じるまで先へ進みません。
+  事前に検証機で、画面が出ないことを確認してください
 
 ■ 動作の流れ
 1. bloatware_list.csv を読み込み、レジストリから一致するアプリを検索
 2. 検出結果を一覧表示
 3. 実行確認（Y/N）
 4. QuietUninstallString → MSI → UninstallString の優先順で実行
-5. アンインストール後、レジストリを再検索して検証（Post-Apply Verification）
+5. 登録が消えたかどうかで、成功か失敗かを判定（下記）
+6. 最後にレジストリを再検索して検証（Post-Apply Verification）
+
+■ 成功と失敗の判定
+・登録が消えた → 成功（終了コードが 0 以外なら、その値を警告で表示します）
+・終了コード 0 だが登録が残っている → 最大 30 秒待ち、それでも残っていれば失敗
+・終了コード 3010 / 1641 で登録が残っている → 再起動待ちとして成功。Verified は FAIL
+・それ以外で登録が残っている → 失敗
+・削除方法が登録されていないアプリ → 失敗
 
 ■ Post-Apply Verification
-適用後に Find-RegistryUninstallEntry で HKLM Uninstall ハイブを
-再検索し、NoRemove/SystemComponent を除く残存エントリが無いか
-検証します。残存があれば [VERIFY FAILED] としてカウントします。
+適用後に Uninstall レジストリ（64bit / 32bit / 今のユーザー）を再検索し、
+NoRemove / SystemComponent を除く残存エントリが無いか検証します。
+残存があれば [VERIFY FAILED] としてカウントします。
 結果は -Verified で New-BatchResult に返却されます。
 
 ■ 使用環境変数
