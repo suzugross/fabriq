@@ -272,11 +272,29 @@ function Save-AclTree {
 function Get-ComparableSddl {
     # Keeps "protected" and every ACE, drops the AI / AR control flags:
     # Windows sets those when it writes an ACL, and they grant nothing.
+    # An inherited ACE is dropped when the same ACE comes earlier as a direct
+    # one: it changes nothing. Windows can add such copies while it restores a
+    # folder whose ACL has no inheritance marks.
     param([string]$Sddl)
     $m = [regex]::Match($Sddl, '^D:((?:P|AR|AI)*)((?:\(|S:|$).*)$')
     if (-not $m.Success) { return $Sddl }
     $protected = if ($m.Groups[1].Value.Contains('P')) { 'P' } else { '' }
-    return "D:$protected$($m.Groups[2].Value)"
+
+    $direct = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $kept = foreach ($part in [regex]::Split($m.Groups[2].Value, '(\([^()]*\))')) {
+        # (type;flags;rights;...) - flags are two letters each, ID = inherited
+        $ace = [regex]::Match($part, '^(\([^;]*;)((?:[A-Z]{2})*)(;.*)$')
+        if ($ace.Success) {
+            $flags = @([regex]::Matches($ace.Groups[2].Value, '..') | ForEach-Object { $_.Value })
+            if ($flags -ccontains 'ID') {
+                $other = @($flags | Where-Object { $_ -cne 'ID' }) -join ''
+                if ($direct.Contains("$($ace.Groups[1].Value)$other$($ace.Groups[3].Value)")) { continue }
+            }
+            else { [void]$direct.Add($part) }
+        }
+        $part
+    }
+    return "D:$protected$($kept -join '')"
 }
 
 function Remove-AclWorkFolder {

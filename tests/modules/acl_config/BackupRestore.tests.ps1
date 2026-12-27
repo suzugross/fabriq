@@ -386,6 +386,30 @@ Describe 'acl_config' {
         New-Item -ItemType Directory "$($script:Module)\backup" | Out-Null
     }
 
+    It 'compares <What>' -ForEach @(
+        # What a restore made of a folder on the CI computer: no "AI" before,
+        # and the same three ACEs once more, as inherited ones, after.
+        @{ What = 'inherited copies of direct ACEs as equal'; Same = $true
+           A = 'D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)'
+           B = 'D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;LA)' }
+        @{ What = 'copies on a file as equal'; Same = $true; A = 'D:(A;;FA;;;SY)'; B = 'D:AI(A;;FA;;;SY)(A;ID;FA;;;SY)' }
+        @{ What = 'an inherited ACE for somebody else as different'; Same = $false; A = 'D:(A;OICI;FA;;;SY)'; B = 'D:AI(A;OICI;FA;;;SY)(A;OICIID;FA;;;BU)' }
+        @{ What = 'other rights as different'; Same = $false; A = 'D:(A;OICI;FR;;;BU)'; B = 'D:AI(A;OICI;FR;;;BU)(A;OICIID;FA;;;BU)' }
+        @{ What = 'another reach as different'; Same = $false; A = 'D:(A;;FA;;;BU)'; B = 'D:AI(A;;FA;;;BU)(A;OICIID;FA;;;BU)' }
+        @{ What = 'deny and allow as different'; Same = $false; A = 'D:(D;;FA;;;BU)'; B = 'D:AI(D;;FA;;;BU)(A;ID;FA;;;BU)' }
+        @{ What = 'an ACE that is only inherited now as different'; Same = $false; A = 'D:(A;;FA;;;SY)(A;;FA;;;BU)'; B = 'D:AI(A;;FA;;;SY)(A;ID;FA;;;BU)' }
+        @{ What = 'an inherited ACE before the direct one as different'; Same = $false; A = 'D:(A;ID;FA;;;BU)(D;;FA;;;WD)(A;;FA;;;BU)'; B = 'D:(D;;FA;;;WD)(A;;FA;;;BU)' }
+        @{ What = 'a protected ACL as different'; Same = $false; A = 'D:P(A;;FA;;;SY)'; B = 'D:AI(A;;FA;;;SY)' }
+        @{ What = 'a second direct ACE as different'; Same = $false; A = 'D:(A;;FA;;;SY)'; B = 'D:(A;;FA;;;SY)(A;;FA;;;SY)' }
+        @{ What = 'ACEs with a condition as they are'; Same = $true
+           A = 'D:(XA;;FX;;;WD;(@User.Title=="PM" && (Member_of {BA})))(A;ID;FA;;;SY)'
+           B = 'D:AI(XA;;FX;;;WD;(@User.Title=="PM" && (Member_of {BA})))(A;ID;FA;;;SY)' }
+        @{ What = 'other conditions as different'; Same = $false; A = 'D:(XA;;FX;;;WD;(@User.Title=="PM"))'; B = 'D:(XA;;FX;;;WD;(@User.Title=="VP"))' }
+    ) {
+        . "$($script:Module)\lib\AclFile.ps1"
+        ((Get-ComparableSddl $A) -ceq (Get-ComparableSddl $B)) | Should -Be $Same
+    }
+
     It 'reads the exit code however early icacls ends' {
         # Start-Process gives no exit code when it hands the process over late.
         # It happens by chance on a slow computer.
