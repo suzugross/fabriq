@@ -16,6 +16,13 @@
 ## [Unreleased]
 
 ### Changed
+- modules/standard/spi_config (v1.2.0 → v1.3.0 / MINOR): **CopyProfile を使った Sysprep のあとの PC でも、視覚効果の 8 項目が
+  新規ユーザーに届くようにした**。既定プロファイルに `DefaultApplied` があると、Windows は HKLM の DefaultValue を適用しない。
+  これまでは Success・Verified=True なのに届いていなかった。有効な行の項目の `DefaultApplied` を既定プロファイルから削除する。
+  - スキップの判定と Post-Apply Verification も、`DefaultApplied` が残っていないことを確かめる。
+  - 既定プロファイルのハイブを読み込めない・外せないときは、視覚効果の行を Fail にする。
+  - **動作の変更**: 視覚効果の行があるとき、管理者権限なしでは、設定済みの PC でも Verified=False になる。
+  - CSV の列は変わらない。テスト tests/modules/spi_config/NewUserDefaults.tests.ps1 にケースを追加。
 - modules/standard/acl_config (v1.1.0 → v1.2.0 / MINOR): **終了コードではなく、項目を 1 つずつ照合して成否を決めるようにした**。
   `icacls` は `/C` を付けると、処理できない項目があっても終了コード 0 を返すため、一部だけの保存や復元が Success になっていた。
   - 保存: 全項目がそろったときだけ、前回の控えと入れ替える。これまでは、読めないフォルダを除いた控えで上書きしていた。

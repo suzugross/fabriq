@@ -11,7 +11,10 @@
 # - New users: at the first sign-in Windows applies the DefaultValue of
 #   HKLM ... Explorer\VisualEffects\<item> to the new profile and thereby
 #   overwrites what the Default profile holds. The visual effects are
-#   therefore written there. Other bool rows have no such default and use
+#   therefore written there. Windows skips an item whose DefaultApplied
+#   mark is already in the Default profile (Sysprep with CopyProfile puts
+#   it there), so that mark is removed for the configured items.
+#   Other bool rows have no such default and use
 #   Active Setup. uiParam / pvParam rows apply to the current user only.
 # - The new-user part requires admin privileges.
 # ========================================
@@ -114,6 +117,11 @@ $visualEffectNames = @{
 }
 $visualEffectsRoot = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'
 
+# Default profile, mounted only while it is read or written
+$HIVE_PATH = "$env:SystemDrive\Users\Default\ntuser.dat"
+$HIVE_KEY  = "HKEY_USERS\fabriq_spi_default"   # unique mount key
+$hiveEffectsRoot = "Registry::$HIVE_KEY\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
+
 $activeSetupGuid   = '{fabriq-spi-config}'
 $activeSetupKey    = "HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components\$activeSetupGuid"
 $activeSetupScript = 'C:\ProgramData\fabriq\apply_spi.ps1'
@@ -133,7 +141,10 @@ function ConvertTo-SpiItem {
         Mode       = $Row.ValueMode
         SetAction  = [uint32]0
         Target     = 0
+        EffectName = $null      # VisualEffects item (new users)
         EffectKey  = $null      # HKLM VisualEffects key (new users)
+        Marked     = $null      # DefaultApplied in the Default profile; $null = unknown
+        MarkRemoved = $false
         UsesActiveSetup = $false
         Problem    = $null
         Changed    = $false
@@ -157,8 +168,11 @@ function ConvertTo-SpiItem {
     if ($item.Mode -eq 'bool') {
         $item.Target = [int]($item.Target -ne 0)
         $effectName = $visualEffectNames['0x{0:X4}' -f $item.SetAction]
-        if ($effectName) { $item.EffectKey = "$visualEffectsRoot\$effectName" }
-        else             { $item.UsesActiveSetup = $true }
+        if ($effectName) {
+            $item.EffectName = $effectName
+            $item.EffectKey  = "$visualEffectsRoot\$effectName"
+        }
+        else { $item.UsesActiveSetup = $true }
     }
     return $item
 }
@@ -183,12 +197,92 @@ function Test-CurrentUserMatch {
     return ($null -ne $value -and $value -eq $Item.Target)
 }
 
+function Test-WindowsDefaultMatch {
+    param($Item)
+    $value = Get-NewUserDefault $Item
+    return ($null -ne $value -and $value -eq $Item.Target)
+}
+
 # Rows without a VisualEffects item are covered by the Active Setup check.
+# An unknown mark ($null) is not a match.
 function Test-NewUserDefaultMatch {
     param($Item)
     if (-not $Item.EffectKey) { return $true }
-    $value = Get-NewUserDefault $Item
-    return ($null -ne $value -and $value -eq $Item.Target)
+    return ((Test-WindowsDefaultMatch $Item) -and $Item.Marked -eq $false)
+}
+
+# Runs reg.exe and returns whether it succeeded. reg.exe writes to stderr when
+# it fails, which would throw when the caller's preference is 'Stop'.
+function Invoke-RegExe {
+    param([string[]]$Arguments)
+    $ErrorActionPreference = 'Continue'
+    & reg $Arguments 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Dismount-DefaultHive {
+    foreach ($delay in 1, 2) {
+        # Release the registry handles of this process first
+        [gc]::Collect()
+        [gc]::WaitForPendingFinalizers()
+        Start-Sleep -Seconds $delay
+        if (Invoke-RegExe 'unload', $HIVE_KEY) { return $true }
+    }
+    return $false
+}
+
+# Needs the mounted hive. Throws when the item cannot be read.
+function Test-DefaultProfileMark {
+    param([string]$EffectName)
+    $key = "$hiveEffectsRoot\$EffectName"
+    if (-not (Test-Path -LiteralPath $key -ErrorAction Stop)) { return $false }
+    $values = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+    return ($null -ne $values -and $values.PSObject.Properties.Name -contains 'DefaultApplied')
+}
+
+# Mounts the Default profile, removes the marks of the given items, reads the
+# marks of all items into Marked and unmounts it again. Returns $null when
+# everything worked, otherwise the reason; Marked is then unknown.
+function Update-DefaultProfileMark {
+    param([object[]]$Items, [object[]]$RemoveFor = @())
+
+    foreach ($item in $Items) { $item.Marked = $null }
+    if (-not (Test-Path -LiteralPath $HIVE_PATH -PathType Leaf)) { return "not found: $HIVE_PATH" }
+
+    # Left behind by an interrupted run of this module
+    if ((Invoke-RegExe 'query', $HIVE_KEY) -and -not (Dismount-DefaultHive)) { return "an earlier mount cannot be unloaded: $HIVE_KEY" }
+
+    if (-not (Invoke-RegExe 'load', $HIVE_KEY, $HIVE_PATH)) { return "cannot be loaded: $HIVE_PATH" }
+
+    $reason   = $null
+    $found    = @{}
+    $unloaded = $false
+    try {
+        foreach ($item in $RemoveFor) {
+            if (Test-DefaultProfileMark $item.EffectName) {
+                Remove-ItemProperty -LiteralPath "$hiveEffectsRoot\$($item.EffectName)" -Name 'DefaultApplied' -Force -ErrorAction Stop
+                $item.MarkRemoved = $true
+            }
+        }
+        foreach ($item in $Items) { $found[$item.EffectName] = Test-DefaultProfileMark $item.EffectName }
+    }
+    catch   { $reason = $_.Exception.Message }
+    finally { $unloaded = Dismount-DefaultHive }
+
+    # A locked ntuser.dat breaks Sysprep and the creation of new profiles
+    if (-not $unloaded) { return "cannot be unloaded: $HIVE_KEY" }
+    if ($reason) { return $reason }
+
+    foreach ($item in $Items) { $item.Marked = $found[$item.EffectName] }
+    return $null
+}
+
+# What keeps new users from receiving the target, for display.
+function Get-NewUserProblem {
+    param($Item)
+    if (-not (Test-WindowsDefaultMatch $Item)) { return (Format-SpiValue $Item (Get-NewUserDefault $Item)) }
+    if ($Item.Marked) { return 'blocked by DefaultApplied in the Default profile' }
+    return 'the Default profile could not be read'
 }
 
 # Script that applies the given items in another user's session.
@@ -283,13 +377,23 @@ $activeSetupItems   = @($usableItems | Where-Object { $_.UsesActiveSetup })
 $managesActiveSetup = @($usableItems | Where-Object { $_.Mode -eq 'bool' }).Count -gt 0
 $activeSetupLines   = @(Get-SpiScriptLine $activeSetupItems)
 $startupBatchLines  = @(Get-SpiScriptLine $usableItems)
+$effectItems        = @($usableItems | Where-Object { $_.EffectKey })
 
 
 # ========================================
 # Step 2: Prerequisite check
 # ========================================
-# SPI itself needs no admin privileges. The new-user part does (HKLM).
+# SPI itself needs no admin privileges. The new-user part does (HKLM and
+# the Default profile, which cannot even be read without them).
 $isAdmin = Test-AdminPrivilege
+
+if ($effectItems.Count -gt 0 -and $isAdmin) {
+    $markProblem = Update-DefaultProfileMark -Items $effectItems
+    if ($markProblem) {
+        Show-Warning "Default profile: $markProblem"
+        Write-Host ""
+    }
+}
 
 # SPI saves to the profile of the user this process runs as.
 $otherUser = [bool](Resolve-HkcuRoot).Redirected
@@ -333,6 +437,12 @@ foreach ($item in $items) {
     Write-Host "    Action: $($item.ActionText) ($($item.Mode))  Current: $(Format-SpiValue $item (Get-SpiCurrentValue $item)) -> Target: $targetDisplay" -ForegroundColor DarkGray
     if ($item.EffectKey) {
         Write-Host "    New users: $(Format-SpiValue $item (Get-NewUserDefault $item)) -> $targetDisplay (Windows default)" -ForegroundColor DarkGray
+        if ($item.Marked) {
+            Write-Host "    New users: DefaultApplied in the Default profile blocks this default -> remove" -ForegroundColor DarkGray
+        }
+        elseif ($null -eq $item.Marked) {
+            Write-Host "    New users: the Default profile could not be read" -ForegroundColor DarkGray
+        }
     }
     elseif ($item.UsesActiveSetup) {
         Write-Host "    New users: $targetDisplay (Active Setup)" -ForegroundColor DarkGray
@@ -443,8 +553,8 @@ elseif (-not $isAdmin) {
     Write-Host ""
 }
 else {
-    foreach ($item in $usableItems) {
-        if (Test-NewUserDefaultMatch $item) { continue }
+    foreach ($item in $effectItems) {
+        if (Test-WindowsDefaultMatch $item) { continue }
 
         # A missing key means that this Windows does not know the item:
         # creating it would look applied without having any effect.
@@ -461,6 +571,26 @@ else {
         catch {
             Show-Error "New users: $($item.Name) - $($_.Exception.Message)"
             $item.Failed = $true
+        }
+    }
+
+    # ----------------------------------------
+    # Default profile: marks that keep Windows from applying the default
+    # ----------------------------------------
+    # Only where the default is on target: without the mark, new users get
+    # whatever the default is. The marks of all other items are kept.
+    $markItems = @($effectItems | Where-Object { (Test-WindowsDefaultMatch $_) -and $_.Marked -ne $false })
+    if ($markItems.Count -gt 0) {
+        $markProblem = Update-DefaultProfileMark -Items $effectItems -RemoveFor $markItems
+        if ($markProblem) {
+            Show-Error "Default profile: $markProblem"
+            foreach ($item in $markItems) { $item.Failed = $true }
+        }
+        else {
+            foreach ($item in @($markItems | Where-Object { $_.MarkRemoved })) {
+                Show-Success "New users: $($item.Name) - DefaultApplied removed from the Default profile"
+                $item.Changed = $true
+            }
         }
     }
 
@@ -541,6 +671,14 @@ Write-Host "----------------------------------------" -ForegroundColor White
 
 $verifyFail = 0
 
+if ($effectItems.Count -gt 0 -and $isAdmin) {
+    $markProblem = Update-DefaultProfileMark -Items $effectItems
+    if ($markProblem) {
+        Show-Error "Default profile: $markProblem"
+        foreach ($item in $effectItems) { $item.Failed = $true }
+    }
+}
+
 foreach ($item in $items) {
     $problems = @()
     if (-not (Test-CurrentUserMatch $item)) {
@@ -548,7 +686,7 @@ foreach ($item in $items) {
         $problems += "current user: $actual"
     }
     if (-not (Test-NewUserDefaultMatch $item)) {
-        $problems += "new users: $(Format-SpiValue $item (Get-NewUserDefault $item))"
+        $problems += "new users: $(Get-NewUserProblem $item)"
     }
 
     if ($problems.Count -eq 0) {

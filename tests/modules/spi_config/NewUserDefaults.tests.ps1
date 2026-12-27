@@ -8,7 +8,8 @@
 #   - SpiHelper is a stand-in that is defined first, so the module never
 #     compiles the class that calls Windows,
 #   - the registry and file cmdlets are functions that work on tables in
-#     memory, and the registry drives are removed.
+#     memory, and the registry drives are removed,
+#   - reg is a function as well, so no hive is ever mounted.
 # The first test checks that.
 # ========================================
 
@@ -106,6 +107,54 @@ foreach ($a in $global:Names.Keys) {
 [SpiHelper]::Values[[uint32]0x0071] = 10
 [SpiHelper]::Values[[uint32]0x006B] = 400
 
+# The Default profile: marks (item -> value) and the state of the mount
+$global:HiveFile = "$env:SystemDrive\Users\Default\ntuser.dat"
+$global:HiveKey  = 'HKEY_USERS\fabriq_spi_default'
+$global:HiveRoot = "Registry::$HiveKey\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
+$global:Files[$HiveFile] = @('hive')
+$global:Marks = @{}
+$global:Mounted = $false
+$global:LoadFails = $false
+$global:UnloadFailures = 0      # number of unload calls that fail
+$global:MarkReadFails = $false
+$global:MarkRemoveFails = $false
+$global:RegCalls = New-Object System.Collections.ArrayList
+function reg {
+    $verb, $key, $file = @($args | ForEach-Object { $_ })
+    [void]$global:RegCalls.Add("$verb")
+    if ($key -ne $global:HiveKey) { throw "unexpected hive key $key" }
+    $ok = switch ($verb) {
+        'query'  { $global:Mounted }
+        'load'   {
+            if ($file -ne $global:HiveFile) { throw "unexpected hive file $file" }
+            if ($global:LoadFails -or $global:Mounted) { $false } else { $global:Mounted = $true; $true }
+        }
+        'unload' {
+            if ($global:UnloadFailures -gt 0) { $global:UnloadFailures--; $false }
+            elseif ($global:Mounted) { $global:Mounted = $false; $true }
+            else { $false }
+        }
+        default  { throw "unexpected reg $verb" }
+    }
+    $global:LASTEXITCODE = [int](-not $ok)
+    # Like reg.exe, whose stderr throws when the preference is 'Stop'
+    if (-not $ok) { Write-Error 'reg failed' }
+}
+function Start-Sleep { param($Seconds) }
+function Set-AllMarks { foreach ($n in $global:Names.Values) { $global:Marks[$n] = 1 } }
+function Get-MarkName {
+    param($LiteralPath)
+    if (-not $global:Mounted) { throw 'the hive is not mounted' }
+    if (-not $LiteralPath.StartsWith("$global:HiveRoot\")) { throw "unexpected path $LiteralPath" }
+    return $LiteralPath.Substring($global:HiveRoot.Length + 1)
+}
+function Remove-ItemProperty {
+    [CmdletBinding()] param($LiteralPath, $Name, [switch]$Force)
+    if ($Name -ne 'DefaultApplied') { throw "unexpected value $Name" }
+    if ($global:MarkRemoveFails) { throw 'access denied' }
+    $global:Marks.Remove((Get-MarkName $LiteralPath))
+}
+
 function Set-CurrentUserOff { foreach ($a in $global:Names.Keys) { [SpiHelper]::Values[[uint32]$a] = 0 } }
 function Set-NewUsersOff { foreach ($n in $global:Names.Values) { $global:Reg["$Effects\$n"].DefaultValue = 0 } }
 function Add-OldEntry {
@@ -114,13 +163,20 @@ function Add-OldEntry {
 }
 
 function Test-Path {
-    param($LiteralPath, $PathType)
+    [CmdletBinding()] param($LiteralPath, $PathType)
+    if ($LiteralPath -like 'Registry::*') { $null = Get-MarkName $LiteralPath; return $true }
     if ($PathType -eq 'Leaf') { return $global:Files.ContainsKey($LiteralPath) }
     return $global:Reg.ContainsKey($LiteralPath)
 }
 function Get-Item { [CmdletBinding()] param($LiteralPath) [PSCustomObject]@{ SubKeyCount = $global:SubKeys } }
 function Get-ItemProperty {
     [CmdletBinding()] param($LiteralPath, $Name)
+    if ($LiteralPath -like 'Registry::*') {
+        if ($global:MarkReadFails) { throw 'access denied' }
+        $mark = Get-MarkName $LiteralPath
+        if ($global:Marks.ContainsKey($mark)) { return [PSCustomObject]@{ DefaultApplied = $global:Marks[$mark] } }
+        return
+    }
     $key = $global:Reg[$LiteralPath]
     if ($null -eq $key -or -not $key.ContainsKey($Name)) { Write-Error "no $Name at $LiteralPath"; return }
     [PSCustomObject]@{ $Name = $key[$Name] }
@@ -151,6 +207,9 @@ function Invoke-Module { return @(& $ModuleScript) }
 $out = @(Invoke-Module)
 $first = $out[-1]
 $setsFirst = [SpiHelper]::Sets.Count
+$marksFirst = @($global:Marks.Keys | Sort-Object)
+$mountedFirst = $global:Mounted
+$regFirst = @($global:RegCalls)
 $second = @(Invoke-Module)[-1]
 $defaults = [ordered]@{}
 foreach ($n in $global:Names.Values) { if ($global:Reg.ContainsKey("$Effects\$n")) { $defaults[$n] = $global:Reg["$Effects\$n"].DefaultValue } }
@@ -162,6 +221,9 @@ foreach ($n in $global:Names.Values) { if ($global:Reg.ContainsKey("$Effects\$n"
     SecondStatus = $second.Status
     SecondVerified = $second.Verified
     Sets         = $setsFirst
+    Marks        = $marksFirst
+    Mounted      = $mountedFirst
+    RegCalls     = $regFirst
     Confirms     = $global:Confirms
     Defaults     = [PSCustomObject]$defaults
     EntryExists  = $global:Reg.ContainsKey($Entry)
@@ -273,6 +335,106 @@ Describe 'spi_config: the eight visual effects' {
         $r.Message | Should -Match 'Success: 7, Skip: 0, Fail: 1'
         $r.Verified | Should -Be $false
         $r.Defaults.PSObject.Properties.Name | Should -Not -Contain 'DropShadow'
+    }
+}
+
+Describe 'spi_config: DefaultApplied in the Default profile (Sysprep with CopyProfile)' {
+
+    It 'removes the marks and is skipped the next time' {
+        $r = Invoke-SpiConfig -Setup { Set-AllMarks }
+        $r.Status | Should -Be 'Success'
+        $r.Message | Should -Match 'Success: 8, Skip: 0, Fail: 0'
+        $r.Verified | Should -BeTrue
+        $r.Marks | Should -BeNullOrEmpty
+        $r.Mounted | Should -BeFalse
+        $r.SecondStatus | Should -Be 'Skipped'
+        $r.SecondVerified | Should -BeTrue
+    }
+
+    It 'is not skipped when only a mark is left' {
+        $r = Invoke-SpiConfig -Setup { Set-CurrentUserOff; Set-NewUsersOff; $Marks['MenuAnimation'] = 1 }
+        $r.Status | Should -Be 'Success'
+        $r.Message | Should -Match 'Success: 1, Skip: 7, Fail: 0'
+        $r.Verified | Should -BeTrue
+        $r.Confirms | Should -Be 1
+        $r.Marks | Should -BeNullOrEmpty
+    }
+
+    It 'keeps the marks of items that are not configured' {
+        $r = Invoke-SpiConfig '0x1003,bool,0' { Set-AllMarks }
+        $r.Status | Should -Be 'Success'
+        $r.Verified | Should -BeTrue
+        $r.Marks.Count | Should -Be 7
+        $r.Marks | Should -Not -Contain 'MenuAnimation'
+    }
+
+    It 'keeps the mark when the Windows default is not on target' {
+        $r = Invoke-SpiConfig -Setup { Set-AllMarks; $Reg.Remove("$Effects\DropShadow") }
+        $r.Status | Should -Be 'Partial'
+        $r.Verified | Should -Be $false
+        $r.Marks | Should -Be 'DropShadow'
+    }
+
+    It 'changes nothing when the operator answers No, and leaves no mount' {
+        $r = Invoke-SpiConfig -Setup { Set-AllMarks; $global:AnswerNo = $true }
+        $r.Status | Should -Be 'Cancelled'
+        $r.Marks.Count | Should -Be 8
+        $r.Mounted | Should -BeFalse
+    }
+
+    It 'does not mount the hive when no row needs it' {
+        $r = Invoke-SpiConfig '0x0071,pvParam,7'
+        $r.Verified | Should -BeTrue
+        $r.RegCalls | Should -BeNullOrEmpty
+    }
+
+    It 'fails instead of skipping when <What>' -ForEach @(
+        @{ What = 'the hive cannot be loaded'; Setup = { $global:LoadFails = $true } }
+        @{ What = 'ntuser.dat is missing'; Setup = { $Files.Remove($HiveFile) } }
+        @{ What = 'the marks cannot be read'; Setup = { $global:MarkReadFails = $true } }
+        @{ What = 'the hive cannot be unloaded'; Setup = { $global:UnloadFailures = 1000 } }
+    ) {
+        $r = Invoke-SpiConfig -Setup ([scriptblock]::Create("Set-CurrentUserOff; Set-NewUsersOff; $Setup"))
+        $r.Status | Should -Be 'Error'
+        $r.Message | Should -Match 'Success: 0, Skip: 0, Fail: 8'
+        $r.Verified | Should -Be $false
+    }
+
+    It 'fails the rows whose mark cannot be removed and unmounts the hive' {
+        $r = Invoke-SpiConfig -Setup { Set-AllMarks; $global:MarkRemoveFails = $true }
+        $r.Status | Should -Be 'Error'
+        $r.Verified | Should -Be $false
+        $r.Mounted | Should -BeFalse
+    }
+
+    It 'works when the caller stops on errors' {
+        $r = Invoke-SpiConfig -Setup { $global:ErrorActionPreference = 'Stop'; $ErrorActionPreference = 'Stop'; Set-AllMarks; $global:UnloadFailures = 1 }
+        $r.Status | Should -Be 'Success'
+        $r.Verified | Should -BeTrue
+        $r.Marks | Should -BeNullOrEmpty
+        $r.Mounted | Should -BeFalse
+    }
+
+    It 'retries the unload once' {
+        $r = Invoke-SpiConfig -Setup { Set-AllMarks; $global:UnloadFailures = 1 }
+        $r.Status | Should -Be 'Success'
+        $r.Verified | Should -BeTrue
+        $r.Mounted | Should -BeFalse
+    }
+
+    It 'unloads its own mount of an interrupted run first' {
+        $r = Invoke-SpiConfig -Setup { Set-AllMarks; $global:Mounted = $true }
+        $r.RegCalls[0..2] | Should -Be @('query', 'unload', 'load')
+        $r.Status | Should -Be 'Success'
+        $r.Verified | Should -BeTrue
+    }
+
+    It 'does not call it verified without admin rights, even when the Windows default matches' {
+        $r = Invoke-SpiConfig -Setup { Set-CurrentUserOff; Set-NewUsersOff; $global:IsAdmin = $false }
+        $r.Status | Should -Be 'Skipped'
+        $r.Verified | Should -Be $false
+        $r.Message | Should -Match 'new users NOT configured'
+        $r.RegCalls | Should -BeNullOrEmpty
     }
 }
 

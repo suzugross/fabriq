@@ -22,12 +22,19 @@ SPI Configuration (SystemParametersInfo) - Guide
         VisualEffects\<項目名>  DefaultValue (REG_DWORD)
     本モジュールは、この DefaultValue のほうを書き換える。
 
+    ただし、既定プロファイルの次の値があると、Windows は上書きをしない。
+      Software\Microsoft\Windows\CurrentVersion\Explorer\
+        VisualEffects\<項目名>  DefaultApplied (REG_DWORD)
+    CopyProfile を使った Sysprep のあとの PC では、この値が入っている。
+    そのままでは DefaultValue が届かないので、本モジュールが削除する。
+
   （2026-12-27 に Windows 11 26H2 ビルド 26300.10251 の VM で実測）
 
 ■ 新規ユーザーへの反映
   行の種類によって方法が変わる。どれも管理者権限が必要。
 
-    視覚効果の 8 項目（bool） : HKLM の DefaultValue に CSV の値を書く
+    視覚効果の 8 項目（bool） : HKLM の DefaultValue に CSV の値を書き、
+                                既定プロファイルの DefaultApplied を消す
     それ以外の bool           : Active Setup を登録する
     uiParam / pvParam         : 対象外（いまのユーザーのみ）
 
@@ -49,7 +56,11 @@ SPI Configuration (SystemParametersInfo) - Guide
     - 最小化/最大化のアニメーション（MinAnimate）は本モジュールでは扱わない。
       いまのユーザーは reg_hkcu_config、新規ユーザーは reg_hklm_config の
       VisualEffects\AnimateMinMax\DefaultValue で設定する。
-    - Sysprep のあとと、Windows 11 25H2 以前での動作は未確認。
+    - DefaultApplied を消すのは、CSV で有効な行の項目だけ。
+    - 視覚効果の行があるときは、既定プロファイルのハイブを一時的に
+      HKEY_USERS\fabriq_spi_default に読み込む。読み込めない・外せない
+      ときは、その行を Fail にする。
+    - Windows 11 25H2 以前での動作は未確認。
 
 ■ Startup Batch（既定で無効）
   新規ユーザーの初回サインインで Explorer が起動したあとに、CSV の全行を
@@ -109,6 +120,8 @@ SPI Configuration (SystemParametersInfo) - Guide
   適用後に次を読み返し、すべて期待どおりなら Verified を PASS にする。
     - いまのユーザーの値（SPI の GET）
     - HKLM の DefaultValue
+    - 既定プロファイルに DefaultApplied が残っていないこと
+      （管理者権限がないと読めないため、Verified は FAIL になる）
     - Active Setup の登録と apply_spi.ps1 の内容
 
   ValueMode を間違えた行も FAIL になる。Windows は渡し方が違っていても
