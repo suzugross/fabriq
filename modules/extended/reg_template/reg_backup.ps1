@@ -4,6 +4,12 @@
 # Exports registry keys defined in reg_list.csv to .reg files.
 # Copy this directory and edit reg_list.csv to create
 # custom registry backup modules.
+#
+# [NOTES]
+# - reg.exe returns 0 even when it leaves out subkeys it may not read, so the
+#   file is compared with the keys in the registry.
+# - A file gets its final name only after that check. Next to it, a .sha256
+#   file lets the import see later damage.
 # ========================================
 
 Write-Host ""
@@ -12,18 +18,20 @@ Write-Host "Registry Backup" -ForegroundColor Cyan
 Show-Separator
 Write-Host ""
 
+. (Join-Path $PSScriptRoot 'lib\RegFile.ps1')
+
 # --- CSV Loading ---
 $csvPath = Join-Path $PSScriptRoot "reg_list.csv"
 
-$items = Import-ModuleCsv -Path $csvPath -FilterEnabled
+$items = Import-ModuleCsv -Path $csvPath -FilterEnabled -RequiredColumns @("Enabled", "RegistryPath")
 if ($null -eq $items) { return (New-ModuleResult -Status "Error" -Message "Failed to load reg_list.csv") }
 if ($items.Count -eq 0) { return (New-ModuleResult -Status "Skipped" -Message "No enabled entries") }
 
 # --- Backup directory ---
 $backupDir = Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot "backup") -ForWrite
-if (-not (Test-Path $backupDir)) {
+if (-not (Test-Path -LiteralPath $backupDir)) {
     try {
-        $null = New-Item -ItemType Directory -Path $backupDir -Force
+        $null = New-Item -ItemType Directory -Path $backupDir -Force -ErrorAction Stop
     }
     catch {
         Show-Error "Failed to create backup directory: $_"
@@ -33,27 +41,31 @@ if (-not (Test-Path $backupDir)) {
 }
 
 $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
+$hkcuInfo  = Resolve-HkcuRoot
 
 # --- Display target list ---
 Show-Info "Backup targets: $($items.Count) registry keys"
+if ($hkcuInfo.Redirected) { Show-Info "HKEY_CURRENT_USER is the one of $($hkcuInfo.Label)" }
 Write-Host ""
 
+$targets = @(foreach ($item in $items) {
+    $keyPath = Resolve-RegKeyPath $item.RegistryPath
+    $native  = if ($keyPath) { ConvertTo-NativeKeyPath -KeyPath $keyPath -HkcuInfo $hkcuInfo } else { $null }
+    [PSCustomObject]@{ Input = "$($item.RegistryPath)"; KeyPath = $keyPath; Native = $native; Description = $item.Description }
+})
+
 $index = 0
-foreach ($item in $items) {
+foreach ($target in $targets) {
     $index++
-    $keyExists = $false
-    try {
-        $checkPath = $item.RegistryPath -replace '^HKEY_LOCAL_MACHINE', 'HKLM:' -replace '^HKEY_CURRENT_USER', 'HKCU:' -replace '^HKEY_CLASSES_ROOT', 'HKCR:' -replace '^HKEY_USERS', 'HKU:'
-        $keyExists = Test-Path $checkPath -ErrorAction SilentlyContinue
+    $label = if ($target.KeyPath) { $target.KeyPath } else { $target.Input }
+    $marker = "[INVALID]"; $markerColor = "Red"
+    if ($target.KeyPath) {
+        if (Test-RegKeyListed -NativePath $target.Native) { $marker = "[OK]"; $markerColor = "Green" }
+        else { $marker = "[--]"; $markerColor = "Yellow" }
     }
-    catch { }
-
-    $marker = if ($keyExists) { "[OK]" } else { "[--]" }
-    $markerColor = if ($keyExists) { "Green" } else { "Yellow" }
-
-    Write-Host "  [$index] $($item.RegistryPath)  $marker" -ForegroundColor $markerColor
-    if ($item.Description) {
-        Write-Host "      $($item.Description)" -ForegroundColor Gray
+    Write-Host "  [$index] $label  $marker" -ForegroundColor $markerColor
+    if ($target.Description) {
+        Write-Host "      $($target.Description)" -ForegroundColor Gray
     }
 }
 Write-Host ""
@@ -67,54 +79,68 @@ Write-Host ""
 # --- Execute backup ---
 $successCount = 0
 $failCount = 0
-$verifyPass = 0
 $verifyFail = 0
-$total = $items.Count
+$total = $targets.Count
 $current = 0
 
-foreach ($item in $items) {
+foreach ($target in $targets) {
     $current++
-    $regPath = $item.RegistryPath.Trim()
+    Write-Host "[$current/$total] $(if ($target.KeyPath) { $target.KeyPath } else { $target.Input })" -ForegroundColor Cyan
 
-    # Generate filename from registry path (sanitize)
-    $safeName = $regPath -replace '[\\/:*?"<>|]', '_'
-    if ($safeName.Length -gt 80) { $safeName = $safeName.Substring(0, 80) }
-    $exportFile = Join-Path $backupDir "${timestamp}_${safeName}.reg"
+    if (-not $target.KeyPath) {
+        Show-Error "Not a registry path: '$($target.Input)'"
+        $failCount++
+        Write-Host ""
+        continue
+    }
 
-    Write-Host "[$current/$total] $regPath" -ForegroundColor Cyan
-
+    # Not *.reg, so an interrupted run leaves nothing the import would take
+    $tempFile = Join-Path $backupDir "~$([guid]::NewGuid().ToString('N')).tmp"
+    $hashFile = $null
     try {
-        $process = Start-Process reg.exe -ArgumentList "export `"$regPath`" `"$exportFile`" /y" -Wait -PassThru -NoNewWindow
-        if ($process.ExitCode -eq 0) {
-            Show-Success "Exported: $([System.IO.Path]::GetFileName($exportFile))"
-            $successCount++
+        # Listed before the export: a key created during it is not missing
+        $tree = Get-RegKeyTree -NativePath $target.Native
+        if ($null -eq $tree) { throw "Registry key not found" }
 
-            # Post-apply verification: file exists AND contains a real key section.
-            # reg.exe can exit 0 yet write only the version header (hollow export);
-            # a '[...]' section line confirms actual key data was captured.
-            $exportOk = $false
-            if (Test-Path $exportFile) {
-                $exportRaw = Get-Content -Path $exportFile -Raw -ErrorAction SilentlyContinue
-                if ($exportRaw -match '(?m)^\[') { $exportOk = $true }
-            }
-            if ($exportOk) {
-                $verifyPass++
-            }
-            else {
-                Show-Warning "Verification: export file missing or contains no registry keys"
-                $verifyFail++
-            }
+        $run = Invoke-RegExe "export `"$($target.Native)`" `"$tempFile`" /y"
+        if ($run.ExitCode -ne 0) { throw "reg.exe exit code: $($run.ExitCode) $($run.Output)" }
+
+        $content = Read-RegFile -Path $tempFile
+        if (-not $content.Keys.ContainsKey($target.Native)) { throw "The export does not contain the key" }
+        $missing = @(foreach ($name in $tree) {
+            if (-not $content.Keys.ContainsKey($name) -and (Test-RegKeyListed -NativePath $name)) { $name }
+        })
+
+        if ($target.Native -ne $target.KeyPath) {
+            Convert-RegFile -Source $tempFile -Destination $tempFile -From $hkcuInfo.RegExePath -To 'HKEY_CURRENT_USER'
         }
-        else {
-            Show-Error "reg.exe exit code: $($process.ExitCode)"
-            $failCount++
+
+        # Two keys can have the same name here (only the first 80 characters
+        # are used, and "\" becomes "_").
+        $baseName = "${timestamp}_$(Get-RegFileSafeName $target.KeyPath)"
+        $exportFile = Join-Path $backupDir "$baseName.reg"
+        for ($n = 2; Test-Path -LiteralPath $exportFile; $n++) { $exportFile = Join-Path $backupDir "${baseName}_$n.reg" }
+
+        $hashFile = "$exportFile.sha256"
+        $fileName = [System.IO.Path]::GetFileName($exportFile)
+        [System.IO.File]::WriteAllText($hashFile, "$(Get-RegFileHash $tempFile) *$fileName`r`n")
+        [System.IO.File]::Move($tempFile, $exportFile)
+
+        Show-Success "Exported: $fileName ($($content.Keys.Count) keys)"
+        $successCount++
+
+        if ($missing.Count -gt 0) {
+            Show-Warning "Verification: $($missing.Count) subkeys are not in the backup, because they may not be read"
+            Show-RegKeyList -Names $missing
             $verifyFail++
         }
     }
     catch {
         Show-Error "$($_.Exception.Message)"
         $failCount++
-        $verifyFail++
+        foreach ($file in @($tempFile, $hashFile)) {
+            if ($file -and (Test-Path -LiteralPath $file)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+        }
     }
 
     Write-Host ""
@@ -123,5 +149,5 @@ foreach ($item in $items) {
 # --- Summary ---
 Show-Info "Location: $backupDir"
 Write-Host ""
-$verified = if (($verifyPass + $verifyFail) -gt 0) { ($verifyFail -eq 0) } else { $null }
+$verified = (($verifyFail + $failCount) -eq 0)
 return (New-BatchResult -Success $successCount -Fail $failCount -Verified $verified -Title "Registry Backup Results")
