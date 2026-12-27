@@ -16,6 +16,16 @@
 ## [Unreleased]
 
 ### Changed
+- modules/standard/partition_config (v1.1.2 → v1.2.0 / MINOR): **すべての行を実行前に点検し、1 行でも問題があれば、何も変えずに
+  Error で止めるようにした**。これまでは、作れないと分かる前に C: を縮小したり、作っていないのに Success にしたりしていた。
+  - **動作の変更**: `NewDriveLetter` のドライブがすでにあっても、ディスク・ファイルシステム・ラベル・サイズのどれかが CSV と
+    違えば、Skipped ではなく Error になる。すべて同じなら、これまでどおり Skipped。
+  - **動作の変更**: 新しいパーティションは、縮小対象のドライブと同じディスクに作る。`DiskNumber` は確認用で、違えば警告を出す。
+    ディスクの番号は再起動で入れ替わることがあり、別のディスクに作っていた。
+  - 容量不足、縮小できる下限、残り 1 GB 未満、CSV の値の誤り、ネットワークドライブが使っている文字も、実行前に止める。
+  - 縮小に失敗したらパーティションを作らない。作成に失敗したら、後ろの行も作らない。
+  - Post-Apply Verification で、ディスク・ラベル・空き領域の使い残しも見る。
+  - CSV の列は変わらない。テスト tests/modules/partition_config/Preflight.tests.ps1 を追加。
 - modules/standard/spi_config (v1.1.2 → v1.2.0 / MINOR): **視覚効果の 8 項目を新規ユーザーに反映する方法を、Active Setup から
   HKLM の `Explorer\VisualEffects\<項目名>\DefaultValue` に変更**。Windows は初回サインイン時にこの値を新規ユーザーへ
   書き込むため、サインイン時にスクリプトを動かさなくてよくなった。CSV の書き方は変わらない。
@@ -29,6 +39,9 @@
   既定プロファイルにも書くが、初回サインインで上書きされ、新規ユーザーには残らなかった。
 
 ### Fixed
+- modules/standard/partition_config (v1.1.2 → v1.2.0): **すでにあるパーティションをフォーマットすることがあった**。ファイル
+  システムを読めないドライブを「未フォーマット」とみなしていたが、BitLocker でロック中のドライブも同じに見える。
+  フォーマットするのは、その実行で作ったパーティションだけにした。
 - modules/standard/spi_config (v1.1.2 → v1.2.0): いまのユーザーの設定がすべて目標どおりだと Skipped で終わり、新規ユーザー向けの
   登録をしていなかった。両方が目標どおりのときだけ Skipped にする。
 - modules/standard/spi_config (v1.1.2 → v1.2.0): Guide の対応表で `0x0060` / `0x0067` / `0x006B` / `0x0011` の ValueMode が誤っていた
