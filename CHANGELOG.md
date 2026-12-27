@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+## [3.9.0] - 2026-12-27
+
 ### Added
 - kernel/common.ps1, kernel/main.ps1, apps/fabriq_operator, profiles (kernel 3.8.0 → 3.9.0 / MINOR): **プロファイルの行を、
   選んだ PC によって動かし分ける任意の列 `HostGroup` を追加**。`hostlist.csv` の `HostGroup` に PC が持つ名前を `;` 区切りで
