@@ -1,15 +1,19 @@
 ﻿# ========================================
 # SPI Configuration Script (SystemParametersInfo)
 # ========================================
-# Windows SystemParametersInfo API to change settings that
-# cannot be safely controlled via direct registry writes.
-# Covers visual effects (UserPreferencesMask bits), mouse
-# speed, keyboard settings, etc. driven by CSV.
+# Applies settings through the Windows SystemParametersInfo API,
+# driven by CSV: visual effects (UserPreferencesMask bits), mouse
+# speed, keyboard settings, etc.
 #
 # [NOTES]
-# - Applies immediately to the current user session via SPI
-# - Registers Active Setup (HKLM) so new users receive
-#   the same SPI settings at first logon (admin required)
+# - Current user: applied through SPI, effective immediately. A plain
+#   registry write would only be picked up at the next sign-in.
+# - New users: at the first sign-in Windows applies the DefaultValue of
+#   HKLM ... Explorer\VisualEffects\<item> to the new profile and thereby
+#   overwrites what the Default profile holds. The visual effects are
+#   therefore written there. Other bool rows have no such default and use
+#   Active Setup. uiParam / pvParam rows apply to the current user only.
+# - The new-user part requires admin privileges.
 # ========================================
 
 $ENABLE_STARTUP_BATCH = $false  # Set to $true to enable Startup batch deployment
@@ -83,12 +87,176 @@ public class SpiHelper {
 }
 "@
 
-try {
-    Add-Type -TypeDefinition $spiSource -Language CSharp -ErrorAction SilentlyContinue
+if (-not ('SpiHelper' -as [type])) {
+    try {
+        Add-Type -TypeDefinition $spiSource -Language CSharp -ErrorAction Stop
+    }
+    catch {
+        Show-Error "Failed to compile SpiHelper: $($_.Exception.Message)"
+        return (New-ModuleResult -Status "Error" -Message "C# compilation failed")
+    }
 }
-catch {
-    Show-Error "Failed to compile SpiHelper: $($_.Exception.Message)"
-    return (New-ModuleResult -Status "Error" -Message "C# compilation failed")
+
+
+# ========================================
+# New-user targets
+# ========================================
+# SET action -> item name below HKLM ... Explorer\VisualEffects
+$visualEffectNames = @{
+    '0x1003' = 'MenuAnimation'
+    '0x1005' = 'ComboBoxAnimation'
+    '0x1007' = 'ListBoxSmoothScrolling'
+    '0x1015' = 'SelectionFade'
+    '0x1017' = 'TooltipAnimation'
+    '0x101B' = 'CursorShadow'
+    '0x1025' = 'DropShadow'
+    '0x1043' = 'ControlAnimations'
+}
+$visualEffectsRoot = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'
+
+$activeSetupGuid   = '{fabriq-spi-config}'
+$activeSetupKey    = "HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components\$activeSetupGuid"
+$activeSetupScript = 'C:\ProgramData\fabriq\apply_spi.ps1'
+
+
+# ========================================
+# Local helpers
+# ========================================
+
+# Turn a CSV row into a work item. Problem is set when the row cannot be used.
+function ConvertTo-SpiItem {
+    param($Row)
+
+    $item = [PSCustomObject]@{
+        Name       = $Row.Description
+        ActionText = $Row.SpiAction
+        Mode       = $Row.ValueMode
+        SetAction  = [uint32]0
+        Target     = 0
+        EffectKey  = $null      # HKLM VisualEffects key (new users)
+        UsesActiveSetup = $false
+        Problem    = $null
+        Changed    = $false
+        Failed     = $false
+    }
+
+    if ($item.Mode -notin @('bool', 'uiParam', 'pvParam')) {
+        $item.Problem = "Unknown ValueMode: $($item.Mode)"
+        return $item
+    }
+    try {
+        $item.SetAction = [Convert]::ToUInt32($Row.SpiAction, 16)
+        $item.Target    = [int]$Row.Value
+        if ($item.Mode -eq 'uiParam') { $null = [uint32]$item.Target }
+    }
+    catch {
+        $item.Problem = "Invalid SpiAction or Value: '$($Row.SpiAction)' / '$($Row.Value)'"
+        return $item
+    }
+
+    if ($item.Mode -eq 'bool') {
+        $item.Target = [int]($item.Target -ne 0)
+        $effectName = $visualEffectNames['0x{0:X4}' -f $item.SetAction]
+        if ($effectName) { $item.EffectKey = "$visualEffectsRoot\$effectName" }
+        else             { $item.UsesActiveSetup = $true }
+    }
+    return $item
+}
+
+# Current value in this session, or $null when it cannot be read.
+function Get-SpiCurrentValue {
+    param($Item)
+    try { return [SpiHelper]::GetValue($Item.SetAction - 1) }
+    catch { return $null }
+}
+
+# Default that new users receive, or $null when there is none.
+function Get-NewUserDefault {
+    param($Item)
+    return (Get-ItemProperty -LiteralPath $Item.EffectKey -Name 'DefaultValue' -ErrorAction SilentlyContinue).DefaultValue
+}
+
+function Test-CurrentUserMatch {
+    param($Item)
+    if ($Item.Problem) { return $false }
+    $value = Get-SpiCurrentValue $Item
+    return ($null -ne $value -and $value -eq $Item.Target)
+}
+
+# Rows without a VisualEffects item are covered by the Active Setup check.
+function Test-NewUserDefaultMatch {
+    param($Item)
+    if (-not $Item.EffectKey) { return $true }
+    $value = Get-NewUserDefault $Item
+    return ($null -ne $value -and $value -eq $Item.Target)
+}
+
+# Script that applies the given items in another user's session.
+function Get-SpiScriptLine {
+    param([object[]]$Items)
+    "Add-Type 'using System;using System.Runtime.InteropServices;public class S{[DllImport(""user32.dll"")]public static extern bool SystemParametersInfo(uint a,uint b,IntPtr c,uint d);}'"
+    foreach ($i in $Items) {
+        $action = '0x{0:X4}' -f $i.SetAction
+        if ($i.Mode -eq 'uiParam') { "[S]::SystemParametersInfo($action,$($i.Target),[IntPtr]::Zero,3)" }
+        else                       { "[S]::SystemParametersInfo($action,0,[IntPtr]$($i.Target),3)" }
+    }
+}
+
+function Test-ActiveSetupEntry {
+    return (Test-Path -LiteralPath $activeSetupKey)
+}
+
+function Test-ActiveSetupScript {
+    return (Test-Path -LiteralPath $activeSetupScript -PathType Leaf)
+}
+
+# True when Active Setup is in the state the CSV asks for.
+function Test-ActiveSetupMatch {
+    if (-not $managesActiveSetup) { return $true }
+
+    if ($activeSetupItems.Count -eq 0) {
+        # Nothing to register: an entry of an earlier run would override the defaults
+        if (Test-ActiveSetupEntry) { return $false }
+        return ($ENABLE_STARTUP_BATCH -or -not (Test-ActiveSetupScript))
+    }
+
+    if (-not (Test-ActiveSetupEntry) -or -not (Test-ActiveSetupScript)) { return $false }
+    $stub = (Get-ItemProperty -LiteralPath $activeSetupKey -Name 'StubPath' -ErrorAction SilentlyContinue).StubPath
+    if ("$stub" -notlike "*$activeSetupScript*") { return $false }
+    $expected = if ($ENABLE_STARTUP_BATCH) { $startupBatchLines } else { $activeSetupLines }
+    $actual = @(Get-Content -LiteralPath $activeSetupScript -Encoding UTF8 -ErrorAction SilentlyContinue)
+    return (($actual -join "`n") -eq ($expected -join "`n"))
+}
+
+# Removes only this module's own entry and script, never recursively.
+function Remove-OwnActiveSetup {
+    try {
+        if (Test-ActiveSetupEntry) {
+            # Without -Recurse, Remove-Item would stop at a prompt for subkeys
+            if ((Get-Item -LiteralPath $activeSetupKey -ErrorAction Stop).SubKeyCount -gt 0) {
+                Show-Error "Active Setup entry has unexpected subkeys, not removed: $activeSetupKey"
+                return $false
+            }
+            Remove-Item -LiteralPath $activeSetupKey -Force -ErrorAction Stop
+        }
+        if (-not $ENABLE_STARTUP_BATCH -and (Test-ActiveSetupScript)) {
+            Remove-Item -LiteralPath $activeSetupScript -Force -ErrorAction Stop
+        }
+        Show-Success "Removed the Active Setup entry of an earlier run: $activeSetupGuid"
+        return $true
+    }
+    catch {
+        Show-Error "Failed to remove the earlier Active Setup entry: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Format-SpiValue {
+    param($Item, $Value)
+    if ($null -eq $Value) { return 'Unknown' }
+    if ($Item.Mode -ne 'bool') { return "$Value" }
+    if ($Value -eq 0) { return 'OFF' }
+    return 'ON'
 }
 
 
@@ -107,12 +275,28 @@ if ($enabledItems.Count -eq 0) {
     return (New-ModuleResult -Status "Skipped" -Message "No enabled entries")
 }
 
+$items = @($enabledItems | ForEach-Object { ConvertTo-SpiItem $_ })
+$usableItems = @($items | Where-Object { -not $_.Problem })
+
+# Without any bool row the Active Setup entry of an earlier run is left alone.
+$activeSetupItems   = @($usableItems | Where-Object { $_.UsesActiveSetup })
+$managesActiveSetup = @($usableItems | Where-Object { $_.Mode -eq 'bool' }).Count -gt 0
+$activeSetupLines   = @(Get-SpiScriptLine $activeSetupItems)
+$startupBatchLines  = @(Get-SpiScriptLine $usableItems)
+
 
 # ========================================
 # Step 2: Prerequisite check
 # ========================================
-# SPI does not require admin privileges (operates on HKCU).
-# No additional prerequisite check is needed.
+# SPI itself needs no admin privileges. The new-user part does (HKLM).
+$isAdmin = Test-AdminPrivilege
+
+# SPI saves to the profile of the user this process runs as.
+$otherUser = [bool](Resolve-HkcuRoot).Redirected
+if ($otherUser) {
+    Show-Warning "Elevated as a different user: the signed-in user may lose these settings at the next sign-in"
+    Write-Host ""
+}
 
 
 # ========================================
@@ -123,25 +307,18 @@ Write-Host "SPI Settings" -ForegroundColor Yellow
 Write-Host "========================================" -ForegroundColor Yellow
 Write-Host ""
 
-$hasChanges = $false
+$hasChanges = $ENABLE_STARTUP_BATCH
 
-foreach ($item in $enabledItems) {
-    $displayName = $item.Description
-    $setAction = [Convert]::ToUInt32($item.SpiAction, 16)
-    $getAction = $setAction - 1
-    $targetValue = [int]$item.Value
-    $valueMode = $item.ValueMode
-
-    # GET current value for idempotency display
-    $currentValue = $null
-    try {
-        $currentValue = [SpiHelper]::GetValue($getAction)
-    }
-    catch {
-        $currentValue = $null
+foreach ($item in $items) {
+    if ($item.Problem) {
+        Write-Host "  [INVALID] $($item.Name)" -ForegroundColor Red
+        Write-Host "    $($item.Problem)" -ForegroundColor DarkGray
+        Write-Host ""
+        $hasChanges = $true
+        continue
     }
 
-    if ($null -ne $currentValue -and $currentValue -eq $targetValue) {
+    if ((Test-CurrentUserMatch $item) -and (Test-NewUserDefaultMatch $item)) {
         $marker = "[SKIP]"
         $markerColor = "Gray"
     }
@@ -151,17 +328,22 @@ foreach ($item in $enabledItems) {
         $hasChanges = $true
     }
 
-    # Display value in readable format
-    $targetDisplay = switch ($valueMode) {
-        'bool' { if ($targetValue -eq 0) { "OFF" } else { "ON" } }
-        default { $targetValue }
+    $targetDisplay = Format-SpiValue $item $item.Target
+    Write-Host "  $marker $($item.Name)" -ForegroundColor $markerColor
+    Write-Host "    Action: $($item.ActionText) ($($item.Mode))  Current: $(Format-SpiValue $item (Get-SpiCurrentValue $item)) -> Target: $targetDisplay" -ForegroundColor DarkGray
+    if ($item.EffectKey) {
+        Write-Host "    New users: $(Format-SpiValue $item (Get-NewUserDefault $item)) -> $targetDisplay (Windows default)" -ForegroundColor DarkGray
     }
-    $currentDisplay = if ($null -eq $currentValue) { "Unknown" }
-        elseif ($valueMode -eq 'bool') { if ($currentValue -eq 0) { "OFF" } else { "ON" } }
-        else { $currentValue }
+    elseif ($item.UsesActiveSetup) {
+        Write-Host "    New users: $targetDisplay (Active Setup)" -ForegroundColor DarkGray
+    }
+    Write-Host ""
+}
 
-    Write-Host "  $marker $displayName" -ForegroundColor $markerColor
-    Write-Host "    Action: $($item.SpiAction) ($valueMode)  Current: $currentDisplay -> Target: $targetDisplay" -ForegroundColor DarkGray
+if (-not (Test-ActiveSetupMatch)) {
+    $hasChanges = $true
+    $activeSetupPlan = if ($activeSetupItems.Count -gt 0) { "register" } else { "remove the entry of an earlier run" }
+    Write-Host "  [APPLY] Active Setup: $activeSetupPlan" -ForegroundColor Yellow
     Write-Host ""
 }
 
@@ -171,7 +353,7 @@ Write-Host ""
 if (-not $hasChanges) {
     Show-Skip "All SPI settings already match target values"
     Write-Host ""
-    return (New-ModuleResult -Status "Skipped" -Message "All SPI settings already match")
+    return (New-ModuleResult -Status "Skipped" -Message "All SPI settings already match" -Verified (-not $otherUser))
 }
 
 
@@ -185,38 +367,27 @@ Write-Host ""
 
 
 # ========================================
-# Step 5: Apply-settings loop
+# Step 5: Apply to the current user
 # ========================================
-$successCount = 0
-$skipCount    = 0
-$failCount    = 0
-
-foreach ($item in $enabledItems) {
-    $displayName = $item.Description
-    $setAction = [Convert]::ToUInt32($item.SpiAction, 16)
-    $getAction = $setAction - 1
-    $targetValue = [int]$item.Value
-    $valueMode = $item.ValueMode
-
+foreach ($item in $items) {
     Write-Host "----------------------------------------" -ForegroundColor White
-    Write-Host "Processing: $displayName" -ForegroundColor Cyan
+    Write-Host "Processing: $($item.Name)" -ForegroundColor Cyan
     Write-Host "----------------------------------------" -ForegroundColor White
+
+    if ($item.Problem) {
+        Show-Error $item.Problem
+        $item.Failed = $true
+        Write-Host ""
+        continue
+    }
+
+    $targetDisplay = Format-SpiValue $item $item.Target
 
     # ----------------------------------------
     # Idempotency check (Skip path)
     # ----------------------------------------
-    $currentValue = $null
-    try {
-        $currentValue = [SpiHelper]::GetValue($getAction)
-    }
-    catch { }
-
-    if ($null -ne $currentValue -and $currentValue -eq $targetValue) {
-        $currentDisplay = if ($valueMode -eq 'bool') {
-            if ($currentValue -eq 0) { "OFF" } else { "ON" }
-        } else { $currentValue }
-        Show-Skip "Already set ($currentDisplay)"
-        $skipCount++
+    if (Test-CurrentUserMatch $item) {
+        Show-Skip "Already set ($targetDisplay)"
         Write-Host ""
         continue
     }
@@ -225,34 +396,21 @@ foreach ($item in $enabledItems) {
     # Main work
     # ----------------------------------------
     try {
-        $result = switch ($valueMode) {
-            'bool'    { [SpiHelper]::SetPvParam($setAction, $targetValue) }
-            'pvParam' { [SpiHelper]::SetPvParam($setAction, $targetValue) }
-            'uiParam' { [SpiHelper]::SetUiParam($setAction, [uint32]$targetValue) }
-            default {
-                Show-Error "Unknown ValueMode: $valueMode"
-                $null
-            }
-        }
+        $applied = if ($item.Mode -eq 'uiParam') { [SpiHelper]::SetUiParam($item.SetAction, [uint32]$item.Target) }
+            else { [SpiHelper]::SetPvParam($item.SetAction, $item.Target) }
 
-        if ($null -eq $result) {
-            $failCount++
-        }
-        elseif ($result) {
-            $targetDisplay = if ($valueMode -eq 'bool') {
-                if ($targetValue -eq 0) { "OFF" } else { "ON" }
-            } else { $targetValue }
+        if ($applied) {
             Show-Success "Set to $targetDisplay"
-            $successCount++
+            $item.Changed = $true
         }
         else {
-            Show-Error "SystemParametersInfo returned false (Action: $($item.SpiAction))"
-            $failCount++
+            Show-Error "SystemParametersInfo returned false (Action: $($item.ActionText))"
+            $item.Failed = $true
         }
     }
     catch {
-        Show-Error "Failed: $displayName : $_"
-        $failCount++
+        Show-Error "Failed: $($item.Name) : $_"
+        $item.Failed = $true
     }
 
     Write-Host ""
@@ -260,113 +418,173 @@ foreach ($item in $enabledItems) {
 
 
 # ========================================
-# Step 6: Active Setup Registration (for new users)
-# ========================================
-# Register an Active Setup entry in HKLM so that new users
-# receive the same SPI settings at first logon.
-# The StubPath script is generated dynamically from spi_list.csv
-# (bool items only — pvParam/uiParam items are excluded).
-# Requires admin privileges for HKLM write.
+# Step 5.2: Defaults for new users
 # ========================================
 Write-Host ""
 Show-Separator
-Write-Host "Active Setup Registration (for new users)" -ForegroundColor Cyan
+Write-Host "Settings for New Users" -ForegroundColor Cyan
 Show-Separator
 Write-Host ""
 
-if (-not (Test-AdminPrivilege)) {
-    Show-Warning "Admin privileges required for Active Setup registration"
-    Show-Info "Skipping Active Setup — SPI applied to current user only"
+$ownEntryRemoved = $false
+$removeFailed    = $false
+$messageSuffix   = ""
+
+$newUserPending = $ENABLE_STARTUP_BATCH -or -not (Test-ActiveSetupMatch) -or
+    @($usableItems | Where-Object { -not (Test-NewUserDefaultMatch $_) }).Count -gt 0
+
+if (-not $newUserPending) {
+    Show-Skip "Settings for new users already match"
+    Write-Host ""
+}
+elseif (-not $isAdmin) {
+    Show-Warning "Admin privileges required for new users - applied to the current user only"
+    $messageSuffix = "(new users NOT configured - admin required)"
     Write-Host ""
 }
 else {
-    # Build script content from CSV bool items
-    $boolItems = @($enabledItems | Where-Object { $_.ValueMode -eq 'bool' })
+    foreach ($item in $usableItems) {
+        if (Test-NewUserDefaultMatch $item) { continue }
 
-    if ($boolItems.Count -eq 0) {
-        Show-Skip "No bool items to register for Active Setup"
-        Write-Host ""
-    }
-    else {
-        # Generate apply_spi.ps1 script lines (SPI calls only)
-        $scriptLines = @()
-        $scriptLines += "Add-Type 'using System;using System.Runtime.InteropServices;public class S{[DllImport(""user32.dll"")]public static extern bool SystemParametersInfo(uint a,uint b,IntPtr c,uint d);}'"
-        foreach ($bi in $boolItems) {
-            $scriptLines += "[S]::SystemParametersInfo($($bi.SpiAction),0,[IntPtr]$($bi.Value),3)"
+        # A missing key means that this Windows does not know the item:
+        # creating it would look applied without having any effect.
+        if (-not (Test-Path -LiteralPath $item.EffectKey)) {
+            Show-Error "New users: $($item.Name) - not available on this Windows: $($item.EffectKey)"
+            $item.Failed = $true
+            continue
         }
-
-        $asResult = Register-FabriqActiveSetup `
-            -GUID "{fabriq-spi-config}" `
-            -Description "Fabriq SPI Configuration" `
-            -ScriptName "apply_spi.ps1" `
-            -ScriptLines $scriptLines
-
-        if (-not $asResult) {
-            $failCount++
+        try {
+            Set-ItemProperty -LiteralPath $item.EffectKey -Name 'DefaultValue' -Value $item.Target -Type DWord -Force -ErrorAction Stop
+            Show-Success "New users: $($item.Name) - $(Format-SpiValue $item $item.Target)"
+            $item.Changed = $true
         }
-
-        Write-Host ""
+        catch {
+            Show-Error "New users: $($item.Name) - $($_.Exception.Message)"
+            $item.Failed = $true
+        }
     }
+
+    # ----------------------------------------
+    # Active Setup: bool rows without a Windows default
+    # ----------------------------------------
+    if (-not (Test-ActiveSetupMatch)) {
+        if ($activeSetupItems.Count -gt 0) {
+            $registered = Register-FabriqActiveSetup `
+                -GUID $activeSetupGuid `
+                -Description "Fabriq SPI Configuration" `
+                -ScriptName (Split-Path $activeSetupScript -Leaf) `
+                -ScriptLines $activeSetupLines
+
+            foreach ($item in $activeSetupItems) {
+                if ($registered) { $item.Changed = $true } else { $item.Failed = $true }
+            }
+        }
+        elseif (Remove-OwnActiveSetup) { $ownEntryRemoved = $true }
+        else                           { $removeFailed = $true }
+    }
+    Write-Host ""
 }
+
 
 # ========================================
 # Startup Batch Deployment (for new users)
 # ========================================
-# Deploy a Startup-triggered batch that applies SPI settings
-# after Explorer has fully started, then restarts Explorer.
-# This supplements Active Setup to handle timing issues where
-# Explorer initialization overwrites settings.
+# Deploy a Startup-triggered batch that applies all rows after
+# Explorer has fully started, then restarts Explorer.
 # ========================================
-if ($ENABLE_STARTUP_BATCH) {
+$startupBatchFailed = $false
+
+if ($ENABLE_STARTUP_BATCH -and $isAdmin) {
     Write-Host ""
     Show-Separator
     Write-Host "Startup Batch Deployment (for new users)" -ForegroundColor Cyan
     Show-Separator
     Write-Host ""
 
-    # Build script lines from all enabled items (not just bool)
-    $allSpiLines = @()
-    $allSpiLines += "Add-Type 'using System;using System.Runtime.InteropServices;public class S{[DllImport(""user32.dll"")]public static extern bool SystemParametersInfo(uint a,uint b,IntPtr c,uint d);}'"
-
-    foreach ($item in $enabledItems) {
-        switch ($item.ValueMode) {
-            'bool' {
-                $allSpiLines += "[S]::SystemParametersInfo($($item.SpiAction),0,[IntPtr]$($item.Value),3)"
-            }
-            'pvParam' {
-                $allSpiLines += "`$p=[System.Runtime.InteropServices.Marshal]::AllocHGlobal(4);[System.Runtime.InteropServices.Marshal]::WriteInt32(`$p,$($item.Value));[S]::SystemParametersInfo($($item.SpiAction),0,`$p,3);[System.Runtime.InteropServices.Marshal]::FreeHGlobal(`$p)"
-            }
-            'uiParam' {
-                $allSpiLines += "[S]::SystemParametersInfo($($item.SpiAction),$($item.Value),[IntPtr]::Zero,3)"
-            }
-        }
-    }
-
-    if ($allSpiLines.Count -le 1) {
+    if ($usableItems.Count -eq 0) {
         Show-Skip "No items to deploy for Startup Batch"
     }
     else {
-        # Deploy apply_spi.ps1
-        $scriptDir = "C:\ProgramData\fabriq"
-        if (-not (Test-Path $scriptDir)) {
-            New-Item -Path $scriptDir -ItemType Directory -Force | Out-Null
+        try {
+            $scriptDir = Split-Path $activeSetupScript -Parent
+            if (-not (Test-Path -LiteralPath $scriptDir)) {
+                New-Item -Path $scriptDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+            }
+            $startupBatchLines | Set-Content -LiteralPath $activeSetupScript -Force -Encoding UTF8 -ErrorAction Stop
+            Show-Success "Script deployed: $activeSetupScript"
+
+            # Deploy launcher and Startup trigger
+            $launcherResult = Deploy-FabriqUserSetupLauncher
+            $triggerResult  = Deploy-FabriqStartupTrigger
+            $startupBatchFailed = (-not $launcherResult -or -not $triggerResult)
         }
-        $allSpiLines | Set-Content -Path (Join-Path $scriptDir "apply_spi.ps1") -Force -Encoding UTF8
-        Show-Success "Script deployed: $scriptDir\apply_spi.ps1"
-
-        # Deploy launcher and Startup trigger
-        $launcherResult = Deploy-FabriqUserSetupLauncher
-        $triggerResult  = Deploy-FabriqStartupTrigger
-
-        if (-not $launcherResult -or -not $triggerResult) {
-            Show-Warning "Startup Batch deployment incomplete - Active Setup still applies"
+        catch {
+            Show-Error "Startup Batch script failed: $($_.Exception.Message)"
+            $startupBatchFailed = $true
+        }
+        if ($startupBatchFailed) {
+            Show-Warning "Startup Batch deployment incomplete"
         }
     }
     Write-Host ""
 }
 
+
 # ========================================
-# Step 7: Results
+# Step 5.5: Post-Apply Verification
 # ========================================
+# Read everything back. This also catches a wrong ValueMode: Windows then
+# reports success but stores another value.
+Write-Host "----------------------------------------" -ForegroundColor White
+Write-Host "Verification" -ForegroundColor Cyan
+Write-Host "----------------------------------------" -ForegroundColor White
+
+$verifyFail = 0
+
+foreach ($item in $items) {
+    $problems = @()
+    if (-not (Test-CurrentUserMatch $item)) {
+        $actual = if ($item.Problem) { 'not applied' } else { Format-SpiValue $item (Get-SpiCurrentValue $item) }
+        $problems += "current user: $actual"
+    }
+    if (-not (Test-NewUserDefaultMatch $item)) {
+        $problems += "new users: $(Format-SpiValue $item (Get-NewUserDefault $item))"
+    }
+
+    if ($problems.Count -eq 0) {
+        Write-Host "  [VERIFIED] $($item.Name)" -ForegroundColor Green
+    }
+    else {
+        Write-Host "  [VERIFY FAILED] $($item.Name) (expected: $(Format-SpiValue $item $item.Target), $($problems -join ', '))" -ForegroundColor Red
+        $verifyFail++
+    }
+}
+
+if (-not (Test-ActiveSetupMatch)) {
+    Write-Host "  [VERIFY FAILED] Active Setup is not in the expected state" -ForegroundColor Red
+    $verifyFail++
+}
+if ($startupBatchFailed) { $verifyFail++ }
+if ($otherUser) {
+    Write-Host "  [VERIFY FAILED] Not confirmed for the signed-in user (elevated as a different user)" -ForegroundColor Red
+    $verifyFail++
+}
+Write-Host ""
+
+$verified = ($verifyFail -eq 0)
+
+
+# ========================================
+# Step 6: Results
+# ========================================
+# One count per CSV row: Fail if any part failed, Success if any part changed.
+$failCount    = @($items | Where-Object { $_.Failed }).Count
+$successCount = @($items | Where-Object { -not $_.Failed -and $_.Changed }).Count
+$skipCount    = $items.Count - $failCount - $successCount
+
+# The cleanup belongs to no row
+if ($ownEntryRemoved) { $successCount++ }
+if ($removeFailed)    { $failCount++ }
+
 return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount `
-    -Title "SPI Configuration Results")
+    -Title "SPI Configuration Results" -MessageSuffix $messageSuffix -Verified $verified)

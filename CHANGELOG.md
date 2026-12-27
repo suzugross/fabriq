@@ -15,6 +15,26 @@
 
 ## [Unreleased]
 
+### Changed
+- modules/standard/spi_config (v1.1.2 → v1.2.0 / MINOR): **視覚効果の 8 項目を新規ユーザーに反映する方法を、Active Setup から
+  HKLM の `Explorer\VisualEffects\<項目名>\DefaultValue` に変更**。Windows は初回サインイン時にこの値を新規ユーザーへ
+  書き込むため、サインイン時にスクリプトを動かさなくてよくなった。CSV の書き方は変わらない。
+  - 8 項目以外の bool の行（`0x1001` など）は、これまでどおり Active Setup を使う。
+  - bool の行があり、Active Setup の対象が 1 件もないときは、旧版が残した登録と `apply_spi.ps1` を削除する。
+  - Post-Apply Verification に対応。いまのユーザーの値、HKLM の値、Active Setup の登録を読み返す。
+  - **注意**: 8 項目が届くのは、このあと初めてサインインするユーザー。一度サインインしたことのある別のユーザーには届かない。
+  - テスト tests/modules/spi_config/NewUserDefaults.tests.ps1 を追加。
+- modules/standard/reg_hklm_config (v1.2.1 → v1.2.2 / PATCH): 標準の `reg_hklm_list.csv` に、最小化/最大化アニメーションを
+  新規ユーザーで無効にする行（`VisualEffects\AnimateMinMax\DefaultValue`）を追加。`reg_hkcu_config` の MinAnimate の行は
+  既定プロファイルにも書くが、初回サインインで上書きされ、新規ユーザーには残らなかった。
+
+### Fixed
+- modules/standard/spi_config (v1.1.2 → v1.2.0): いまのユーザーの設定がすべて目標どおりだと Skipped で終わり、新規ユーザー向けの
+  登録をしていなかった。両方が目標どおりのときだけ Skipped にする。
+- modules/standard/spi_config (v1.1.2 → v1.2.0): Guide の対応表で `0x0060` / `0x0067` / `0x006B` / `0x0011` の ValueMode が誤っていた
+  （正しくは uiParam）。最初の 3 つは表のとおりに書くと、API が成功を返すのに別の値になる。
+- modules/standard/spi_config (v1.1.2 → v1.2.0): Startup Batch（既定で無効）が、pvParam の行で値ではなくメモリの番地を渡していた。
+
 ## [3.9.0] - 2026-12-27
 
 ### Added

@@ -74,6 +74,14 @@ HKCU 書き込み成功 / 失敗に関わらず可能な限り Default 側も更
 これにより、本モジュール実行後に新規作成されるユーザーアカウントは
 Default ハイブから値をコピーするため、同じ設定を初期状態で持ちます。
 
+例外: 視覚効果の一部は、初回サインイン時に Windows が HKLM の既定値で
+上書きするため、Default への書き込みは新規ユーザーに残りません（書き込み
+直後の読み返しは一致するので Verified は PASS になります）。
+  MinAnimate（最小化/最大化アニメーション）
+    → reg_hklm_config で VisualEffects\AnimateMinMax\DefaultValue を設定
+  UserPreferencesMask（影・フェード等） → spi_config を使用
+（Windows 11 26H2 の VM で実測）
+
 ■ Active Setup による新規ユーザーへの補完（$ENABLE_ACTIVE_SETUP=$true のみ）
 
 Default プロファイルへの直接書き込みが反映されないキー（Explorer 側が

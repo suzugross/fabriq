@@ -3,69 +3,73 @@ SPI Configuration (SystemParametersInfo) - Guide
 ========================================
 
 ■ 概要
-  Windows の SystemParametersInfo API を使用して、レジストリ直接書き込みでは
-  安全に制御できない設定を CSV 駆動で変更するモジュール。
-  設定は現在のユーザーセッションに即時反映される。
+  Windows の SystemParametersInfo API（SPI）を使い、視覚効果・マウス・
+  キーボードなどの設定を CSV 駆動で変更するモジュール。
+  いまのユーザーには即時に反映され、視覚効果は新規ユーザーにも反映される。
 
-■ なぜこのモジュールが必要か
-  一部の Windows 設定は UserPreferencesMask（REG_BINARY のビットフラグ）に
-  格納されており、レジストリを直接書き換えると関係ないビットを壊すリスクがある。
-  SystemParametersInfo API は指定した項目のビットのみを安全に更新する。
+■ なぜ単純なレジストリ登録ではないのか
+  視覚効果は HKCU\Control Panel\Desktop の UserPreferencesMask
+  （REG_BINARY のビットの集まり）に保存される。
 
-  reg_hkcu_config で制御できる項目はそちらを使用し、
-  このモジュールは SPI 経由でしか安全に変更できない項目に使用する。
+  いまのユーザー:
+    レジストリに直接書いても、その場では反映されない。サインインし直すと
+    反映される。SPI は即時に反映し、レジストリにも保存する。
 
-■ Default Profile への適用（Active Setup 方式）
-  SPI は現在のユーザーセッションにのみ反映される。
-  新規ユーザーへの反映は Active Setup を使用する。
+  新規ユーザー:
+    既定プロファイル（C:\Users\Default\ntuser.dat）に書いても、初回サインイン
+    で Windows の既定値に上書きされる。上書きの元は次の値である。
+      HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\
+        VisualEffects\<項目名>  DefaultValue (REG_DWORD)
+    本モジュールは、この DefaultValue のほうを書き換える。
 
-  動作の流れ:
-    1. spi_config 実行時に SPI でカレントユーザーに即時適用
-    2. CSV の bool 項目から apply_spi.ps1 を自動生成
-       → C:\ProgramData\fabriq\apply_spi.ps1
-    3. common.ps1 の Register-FabriqActiveSetup で HKLM に Active Setup を登録
-       → HKLM\SOFTWARE\Microsoft\Active Setup\Installed Components\{fabriq-spi-config}
-    4. 新規ユーザーの初回ログオン時に Active Setup が
-       cmd.exe 経由で apply_spi.ps1 を実行し SPI を適用
+  （2026-12-27 に Windows 11 26H2 ビルド 26300.10251 の VM で実測）
+
+■ 新規ユーザーへの反映
+  行の種類によって方法が変わる。どれも管理者権限が必要。
+
+    視覚効果の 8 項目（bool） : HKLM の DefaultValue に CSV の値を書く
+    それ以外の bool           : Active Setup を登録する
+    uiParam / pvParam         : 対象外（いまのユーザーのみ）
+
+  Active Setup の動作:
+    1. C:\ProgramData\fabriq\apply_spi.ps1 を生成する
+    2. HKLM\SOFTWARE\Microsoft\Active Setup\Installed Components\
+       {fabriq-spi-config} に登録する
+    3. 各ユーザーの次のサインインで 1 回だけ実行される
+
+  旧版（1.1.2 以前）は 8 項目も Active Setup で反映していた。その登録が
+  残っていると新しい設定を上書きするため、bool の行があり、Active Setup の
+  対象が 1 件もないときは、本モジュールの登録と apply_spi.ps1 を削除する。
 
   注意事項:
-    - Active Setup の登録には管理者権限が必要
-    - 管理者権限がない場合はカレントユーザーへの適用のみ行う
-    - Active Setup 対象は ValueMode=bool の項目のみ
-      （pvParam/uiParam 項目はセッション固有のため対象外）
-    - MinAnimate（ウィンドウ最小化/最大化アニメ）は SPI ではなく
-      reg_hkcu_config で管理する（レジストリ書き込みで制御可能なため）
+    - 8 項目が届くのは、このあと初めてサインインするユーザー。すでに一度
+      サインインしたことのある別のユーザーには反映されない。
+    - 管理者権限がない場合はいまのユーザーだけに適用し、結果のメッセージに
+      その旨を出して Verified を FAIL にする。
+    - 最小化/最大化のアニメーション（MinAnimate）は本モジュールでは扱わない。
+      いまのユーザーは reg_hkcu_config、新規ユーザーは reg_hklm_config の
+      VisualEffects\AnimateMinMax\DefaultValue で設定する。
+    - Sysprep のあとと、Windows 11 25H2 以前での動作は未確認。
 
-■ Startup Batch による新規ユーザーへの適用
-  Active Setup ではタイミングの問題で Explorer 初期化時にデフォルト値で
-  上書きされるケースがある。Startup Batch 方式は Explorer が完全に起動した
-  後に SPI 設定を適用し、Explorer を再起動することでこの問題を解消する。
+■ Startup Batch（既定で無効）
+  新規ユーザーの初回サインインで Explorer が起動したあとに、CSV の全行を
+  適用して Explorer を再起動する方式。uiParam / pvParam の行も新規ユーザー
+  に届けたいときに使う。
+
+  スクリプト先頭の $ENABLE_STARTUP_BATCH で切り替える。
+    $true  = 配置する
+    $false = 配置しない（既定）
 
   動作の流れ:
-    1. CSV の全有効エントリから SPI 呼び出しスクリプトを動的生成
-       → Active Setup と異なり、bool/pvParam/uiParam 全項目が対象
-    2. C:\ProgramData\fabriq\apply_spi.ps1 として配置
-    3. C:\ProgramData\fabriq\fabriq_user_setup.ps1（ランチャー）を配置
-    4. C:\Users\Default\...\Startup\FabriqUserSetup.cmd（トリガー）を配置
-    5. 新規ユーザーの初回ログオン時:
-       Startup → .cmd → フラグチェック（なし）→ PowerShell 起動
-       → ランチャー → apply_hkcu.ps1 + apply_spi.ps1 実行 → Explorer 再起動
-       → フラグ作成（%LOCALAPPDATA%\fabriq\user_setup_done.flag）
-       → .cmd を Startup フォルダから自己削除
-    6. 2回目以降のログオン:
-       - .cmd が削除済みなら何も起動しない（最も軽量）
-       - .cmd が残っている場合でもフラグを検出し即終了（PowerShell 起動なし）
-
-  ON/OFF 制御:
-    スクリプト先頭の $ENABLE_STARTUP_BATCH 変数で一括制御。
-    $true  = Startup Batch 配置を行う（既定）
-    $false = Startup Batch をスキップ
+    1. C:\ProgramData\fabriq\apply_spi.ps1 を配置
+    2. C:\ProgramData\fabriq\fabriq_user_setup.ps1（ランチャー）を配置
+    3. C:\Users\Default\...\Startup\FabriqUserSetup.cmd（トリガー）を配置
+    4. 初回サインイン時にランチャーが apply_*.ps1 を実行し、Explorer を再起動
+       → フラグ（%LOCALAPPDATA%\fabriq\user_setup_done.flag）を作成
 
   注意事項:
     - 配置には管理者権限が必要
-    - Active Setup との併用（belt and suspenders）を推奨
-    - Startup Batch では全 ValueMode（bool/pvParam/uiParam）が対象
-    - 初回ログオン時に Explorer が一瞬再起動される
+    - 有効にすると、設定が一致していても毎回配置し直す
 
 ■ CSV カラム説明 (spi_list.csv)
 
@@ -85,38 +89,36 @@ SPI Configuration (SystemParametersInfo) - Guide
              例: 0x1043, bool, 0 → アニメーション OFF
 
   uiParam    SET 時 uiParam に整数値を渡す。
-             キーボード速度、キーボード遅延等。
+             キーボード速度、キーボード遅延、メニュー表示遅延等。
              例: 0x000B, uiParam, 31 → キーリピート速度 最速
 
   pvParam    SET 時 pvParam に整数値を渡す。
-             マウス速度、メニュー表示遅延等。
+             マウス速度等。
              例: 0x0071, pvParam, 10 → マウス速度 10
 
 ■ 冪等性
-  各設定の GET 値を取得し（GET action = SET action - 1）、
-  目標値と一致する場合はスキップする。
+  いまのユーザーの値（GET action = SET action - 1）と、新規ユーザー向けの
+  設定の両方を読み、両方が目標どおりのときだけスキップする。
+  件数は CSV の 1 行を 1 件と数える。どちらかを変えたら Success、どちらかに
+  失敗したら Fail。旧版の登録を削除したときは、それも 1 件と数える。
 
 ■ AutoPilot
   AutoPilot モードでは確認をスキップして CSV の設定を自動適用します。
 
-■ Post-Apply Verification（非対応）
-  本モジュールは New-BatchResult の -Verified を使用した Post-Apply
-  Verification には対応していません（意図的）。理由は以下の通り:
+■ Post-Apply Verification
+  適用後に次を読み返し、すべて期待どおりなら Verified を PASS にする。
+    - いまのユーザーの値（SPI の GET）
+    - HKLM の DefaultValue
+    - Active Setup の登録と apply_spi.ps1 の内容
 
-    1. SPI 設定はカレントセッションへ即時反映され、スクリプト内で
-       SET 前に GET 値を取得して目標値と比較するため、冪等性チェック
-       自体が事実上の事前検証を兼ねている。
-    2. SET 直後にもう一度 GET で比較した場合、API 呼び出し順序や
-       Active Setup / Startup Batch による後続適用との競合により、
-       false PASS/FAIL を返すリスクが高い。
-    3. 新規ユーザーへの反映は Active Setup および Startup Batch に
-       委ねる設計であり、カレントセッションの読み返しだけでは
-       モジュール全体の効果を保証できない。
+  ValueMode を間違えた行も FAIL になる。Windows は渡し方が違っていても
+  成功を返し、別の値を設定するため、読み返さないと気づけない。
 
-  したがって、現在の SPI GET 比較をもって冪等性と整合性を保証する
-  設計であり、不一致が発生した場合は SET 処理自体をエラー報告します。
-  実行履歴の Verified 列は空欄となります。
-  （ユーザー記憶 project_verification_exclusions の方針と整合）
+  読み返しは「GET action = SET action - 1」を前提にしている。下の対応表の
+  定数はすべてこの形だが、表にない定数を使うときは公式文書で確かめること。
+
+  サインイン中のユーザーと別の管理者で昇格しているときは、設定の保存先が
+  サインイン中のユーザーにならないため、FAIL にする。
 
 ========================================
 SPI 定数 対応表
@@ -136,30 +138,43 @@ SPI 定数 対応表
   0x1015     | メニュー項目をクリック後にフェードアウトする
   0x1007     | リストボックスを滑らかにスクロールする
 
-  ※ 0x0049 (SPI_SETANIMATION / MinAnimate) は reg_hkcu_config で管理。
-    レジストリ書き込みで制御可能なため spi_config では扱わない。
+  ※ 0x0049 (SPI_SETANIMATION / MinAnimate) は構造体を渡す API のため
+    spi_config では扱えない。上の「新規ユーザーへの反映」の注意事項を参照。
 
 --- UI 制御 (bool) ---
   0x1001     | マウスホバーでウィンドウをアクティブ化
   0x100D     | アクティブ追従時の前面移動
-  0x0011     | スクリーンセーバー有効/無効
-  0x0060     | ダイアログの既定ボタンにスナップ
   0x1041     | 透過表示の無効化
+
+--- UI 制御 (uiParam、0=OFF / 1=ON) ---
+  0x0060     | ダイアログの既定ボタンにスナップ
+  0x0011     | スクリーンセーバー有効/無効
 
 --- マウス (pvParam) ---
   0x0071     | マウス速度 (1-20)
+
+--- マウス (uiParam) ---
+  0x0067     | マウスホバー判定時間 (ミリ秒)
 
 --- キーボード (uiParam) ---
   0x000B     | キーリピート速度 (0=遅い - 31=速い)
   0x0017     | キーリピート遅延 (0=短い - 3=長い)
 
---- タイマー (pvParam) ---
+--- タイマー (uiParam) ---
   0x006B     | メニュー表示遅延 (ミリ秒、既定400)
-  0x0067     | マウスホバー判定時間 (ミリ秒)
+
+--- タイマー (pvParam) ---
   0x2001     | フォアグラウンドロック時間 (ミリ秒)
 
 --- スクリーンセーバー (uiParam) ---
   0x000F     | スクリーンセーバー待ち時間 (秒)
+
+  ※ 0x0060 / 0x0067 / 0x006B を bool や pvParam で書くと、API は成功を返す
+    のに別の値になる（例: 0x006B に 250 を指定しても 0 になる）。旧版の
+    この表は渡し方が誤っていたので、CSV に書いている場合は直すこと。
+  ※ 0x0011 は、VM での確認では値が変わらなかった。スクリーンセーバーの
+    指定がないためと思われる（推定）。
+  ※ 0x2001 は、VM での確認では API が失敗を返した。
 
 ========================================
 CSV 設定例
