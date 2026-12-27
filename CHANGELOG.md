@@ -16,6 +16,14 @@
 ## [Unreleased]
 
 ### Changed
+- modules/standard/firewall_rule_config (v1.2.0 → v1.3.0 / MINOR): **復元に失敗したら、復元する前の設定に戻すようにした**。
+  直前の設定を保存してから復元し、`netsh` のエラー、ルールの欠け、ルールが 1 つもない場合は、元に戻して Error にする。
+  - 保存先にすでに `policy.wfw` があるときは、その下の `<PC名>_<日時>` に保存する。これまでは 2 回目から必ず失敗していた。
+  - 相対パスの `DestinationPath` は `backup\` を基準にする。
+  - **動作の変更**: `.wfw` だけを渡した復元は、比べるものがないので Verified を空欄にする（これまでは Verified=True）。
+  - **動作の変更**: `Mode` が Export / Import 以外の行は、無視せずに失敗と数える。
+  - CSV の列と保存の形式は変わらない。1.2.0 以前の保存データも復元できる。
+  - テスト tests/modules/firewall_rule_config/ExportImport.tests.ps1 を追加。
 - modules/standard/spi_config (v1.2.0 → v1.3.0 / MINOR): **CopyProfile を使った Sysprep のあとの PC でも、視覚効果の 8 項目が
   新規ユーザーに届くようにした**。既定プロファイルに `DefaultApplied` があると、Windows は HKLM の DefaultValue を適用しない。
   これまでは Success・Verified=True なのに届いていなかった。有効な行の項目の `DefaultApplied` を既定プロファイルから削除する。
@@ -60,6 +68,10 @@
   既定プロファイルにも書くが、初回サインインで上書きされ、新規ユーザーには残らなかった。
 
 ### Fixed
+- modules/standard/firewall_rule_config (v1.2.0 → v1.3.0): **壊れた `.wfw` を復元すると、ファイアウォールのルールがすべて消えたまま
+  Success になっていた**。`netsh` は壊れたファイルもエラーなしで読み込む。`manifest.txt` の SHA256 と違えば、何も変えずに拒否する。
+- modules/standard/firewall_rule_config (v1.2.0 → v1.3.0): `[ ]` を含むパスに保存・復元できない、CSV の見出しが引用符付きだと復元用の
+  行が空行で追加される、の 2 点を修正。
 - modules/standard/generic_process_runner (v1.3.0 → v1.3.1 / PATCH)、generic_batch_runner (v1.1.1 → v1.1.2 / PATCH)、
   acl_config (v1.2.0 → v1.2.1 / PATCH): **すぐに終わるプログラムの終了コードを読めず、成功したのに失敗と数えることがある
   問題**。`Start-Process` は、ハンドルを読む前に終わったプロセスの終了コードを返せない。`[Diagnostics.Process]::Start` で

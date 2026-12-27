@@ -13,16 +13,18 @@ firewall_rule_list.csv の Mode 列で動作を区別します。
     現在のファイアウォールポリシーをスナップショット保存（非破壊）。
     保存先: <module>\backup\<yyyyMMdd_HHmmss>\
     （CSV の DestinationPath を指定すれば任意のパスに保存可能）
+    前に保存したものは上書きしません（「保存先の決まり方」を参照）。
 
   [Import] firewall_rule_import.ps1
     .wfw ファイルからファイアウォールポリシーを復元（破壊的）。
     既存のルール・プロファイル状態をすべて置換します。
     IAcknowledgeReplace=1 の行のみ実行されます（暴発防止ゲート）。
+    失敗したときは、復元する前の設定に戻します。
 
 ■ 設定ファイル
 [firewall_rule_list.csv]
   Enabled              : 有効フラグ（1=実行, 0=スキップ）
-  Mode                 : Export / Import
+  Mode                 : Export / Import（それ以外は失敗になります）
   SourcePath           : Import 時の .wfw ソースパス（UNC 可）
                          Export 時は空欄
   DestinationPath      : Export 時の保存先（空欄なら module\backup\<ts>\
@@ -40,6 +42,14 @@ firewall_rule_list.csv の Mode 列で動作を区別します。
   1,Export,,,0,Daily snapshot,
   1,Import,20260425_120000/policy.wfw,,1,Restore from local backup,
   1,Import,\\fileserver\share\baseline.wfw,,1,Restore baseline from file server,
+
+■ 保存先の決まり方（Export）
+  1. 空欄: <module>\backup\<yyyyMMdd_HHmmss>\
+  2. 絶対パス（C:\... や \\server\share\... など）: そのフォルダ
+  3. 相対パス: <module>\backup\ 配下（Import の SourcePath と同じ基準）
+  保存先にすでに policy.wfw があるときは、その下に
+  <PC名>_<yyyyMMdd_HHmmss>\ を作って保存します。同じ共有フォルダに
+  複数の PC から保存しても、互いに上書きしません。
 
 ■ Import の SourcePath 解決規則
   1. 絶対パス（C:\... や \\server\share\... など）はそのまま使用
@@ -69,22 +79,37 @@ firewall_rule_list.csv の Mode 列で動作を区別します。
   [Export]
     - policy.wfw 存在 + サイズ > 1KB
     - manifest.txt 存在
-    - rule_names.txt 存在 + 行数 == manifest 記録 rule 数
+    - rule_names.txt 存在 + 行数 == 記録した rule 名の数
+      （保存中に Windows が追加・削除した rule は記録しない）
     （Windows の background 動的変動を意識し、現在の Get-NetFirewallRule
      count との比較は行わない。export 直後の数本ズレは正常）
 
-  [Import] Name-set 包含検証（rule_names.txt があれば優先）
-    - rule_names.txt の各 Name が Import 後に Get-NetFirewallRule に
-      含まれているかチェック
-    - manifest 記録の rule が **すべて** 存在すれば PASS
-    - 後から mpssvc / AppX / GPO が dynamic rule を追加しても影響なし
-      （after が expected の superset であれば OK）
-    - 1 つでも欠損していれば FAIL（欠損 Name を最大 5 個まで報告）
+  [Import] 実行前: ファイルの照合
+    - manifest.txt の SHA256 と policy.wfw が一致しなければ、何も変えずに
+      その行を失敗にします。netsh は壊れたファイルもエラーなしで読み込み、
+      ルールがすべて消えることがあるためです。
 
-  [Import] count-only fallback（rule_names.txt 不在の旧 backup）
-    - manifest 記録 rule 数と Import 後の rule 数の厳密一致
-    - 注意: Windows の動的変動で誤 fail を出しうる弱い検証
-    - 旧 backup から import する場合のみこの経路に入る
+  [Import] 実行後: Name-set 包含検証（rule_names.txt がある場合）
+    - 記録した Name が **すべて** 存在すれば PASS
+    - Windows が追加した rule があっても影響なし
+    - 1 つでも欠けていれば失敗（欠けた Name を最大 5 個まで表示）
+
+  [Import] 実行後: 件数の比較（rule_names.txt がなく manifest.txt がある場合）
+    - manifest.txt の rule 数と一致すれば PASS
+    - 違えば検証は FAIL。Windows が rule を増減しただけのこともあるため、
+      復元した設定はそのまま残します
+
+  [Import] .wfw ファイルだけの場合（netsh で直接保存したものなど）
+    - 復元はしますが、比べるものがないため、検証結果は空欄になります
+    - ファイルの一部が壊れていても見抜けません。このモジュールの Export で
+      保存したフォルダを、ファイルごと使うことを勧めます
+
+■ Import に失敗したとき
+  Import の直前に、いまの設定を <module>\backup\ に保存します。netsh の
+  エラー、rule の欠け、rule が 1 つもない場合は、その設定に戻して失敗に
+  します。戻せなかったときと、件数の比較で違いが出たときは、保存した
+  before_import_<日時>_<番号>.wfw を残し、場所を画面に表示します。
+  それ以外は自動で削除します。
 
 ■ Import エントリの自動追加
   Export が成功するたび、firewall_rule_list.csv の末尾に対応する
