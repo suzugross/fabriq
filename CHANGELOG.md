@@ -16,6 +16,13 @@
 ## [Unreleased]
 
 ### Changed
+- modules/standard/profile_delete (v1.2.1 → v1.3.0 / MINOR): **同じ名前のローカルアカウントのプロファイルを、フォルダ名が
+  違っても削除するようにした**。同じ名前のフォルダが先にあると、Windows は `<UserName>.<PC名>` で作る。これまでは残ったまま
+  Skipped・Verified=True になっていた。アカウントは SID で照合する。
+  - フォルダがなく、Windows の登録だけが残っている場合も削除する（これまでは Skipped・Verified=True）。
+  - **動作の変更**: `Public` / `Default` / `Default User` / `All Users`、リンクになっているフォルダは、削除せずに Error にする。
+  - 持ち主を確かめられない `<UserName>.<何か>` は残し、警告と結果のメッセージに出す。
+  - CSV の列は変わらない。テスト tests/modules/profile_delete/Targets.tests.ps1 を追加。
 - modules/standard/partition_config (v1.1.2 → v1.2.0 / MINOR): **すべての行を実行前に点検し、1 行でも問題があれば、何も変えずに
   Error で止めるようにした**。これまでは、作れないと分かる前に C: を縮小したり、作っていないのに Success にしたりしていた。
   - **動作の変更**: `NewDriveLetter` のドライブがすでにあっても、ディスク・ファイルシステム・ラベル・サイズのどれかが CSV と
@@ -39,6 +46,10 @@
   既定プロファイルにも書くが、初回サインインで上書きされ、新規ユーザーには残らなかった。
 
 ### Fixed
+- modules/standard/profile_delete (v1.2.1 → v1.3.0): `UserName` の `[` `]` がワイルドカードとして働き、`user[1]` と書くと
+  `user1` を削除していた。名前は完全一致で比べる。
+- modules/standard/profile_delete (v1.2.1 → v1.3.0): プロファイルの一覧を読めないとき、登録のないフォルダとみなして
+  削除に進んでいた。何も変えずに Error で止める。
 - modules/standard/partition_config (v1.1.2 → v1.2.0): **すでにあるパーティションをフォーマットすることがあった**。ファイル
   システムを読めないドライブを「未フォーマット」とみなしていたが、BitLocker でロック中のドライブも同じに見える。
   フォーマットするのは、その実行で作ったパーティションだけにした。

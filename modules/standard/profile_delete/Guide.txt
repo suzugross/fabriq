@@ -5,7 +5,7 @@ WMI（Win32_UserProfile）を使用してWindowsに正しく登録解除しま�
 ■ 設定ファイル
 [profile_list.csv]
   Enabled     : 有効フラグ（1=削除対象, 0=スキップ）
-  UserName    : 削除対象のユーザー名（C:\Users\<UserName> のフォルダ名）
+  UserName    : 削除対象のユーザー名（完全一致。ワイルドカードは使えない）
   Description : 説明（表示用）
   Segment     : Segment フィルタ（省略可）
                 ※ Segment は kernel/common.ps1 の Import-ModuleCsv が
@@ -14,6 +14,29 @@ WMI（Win32_UserProfile）を使用してWindowsに正しく登録解除しま�
 [記載例]
   1,test,テストユーザーのプロファイル,
   1,defaultuser0,初期ユーザーのクリーンアップ,
+
+■ 削除の対象
+UserName ごとに、次の両方を削除します。
+・C:\Users\<UserName> のフォルダと、Windows の登録
+・同じ名前のローカルアカウントのプロファイル
+  （同じ名前のフォルダが先にあると、Windows は <UserName>.<PC名> という
+    名前で作ります。これも対象です）
+
+フォルダだけ、または登録だけが残っている場合も削除します。
+アカウントそのものは削除しません。
+
+■ 削除しないもの
+次の行は何も削除せず、Error にします。
+・Public / Default / Default User / All Users
+・ほかの場所へのリンクになっているフォルダ
+・使用中のプロファイル（サインイン中、またはサインアウト後に
+  解放されていないもの。PC を再起動すると削除できます）
+・C:\Users\<UserName> が別のユーザーのもので、同じ名前の
+  ローカルアカウントのプロファイルがほかにある場合
+
+<UserName>.<何か> というフォルダで、持ち主を確かめられないものは、
+警告を出して残します。結果のメッセージにも名前が出ます。
+（例: アカウントを先に削除した場合、同じ名前のドメインユーザーのもの）
 
 ■ 前提条件
 ・管理者権限が必要です（Test-AdminPrivilege でスクリプト先頭にて明示チェック）
@@ -26,22 +49,17 @@ AutoPilot モードでは確認（Confirm-ModuleExecution）をスキップし�
 CSV の設定を自動適用します。
 
 ■ 注意事項
-・現在ログオン中のユーザーのプロファイルは削除できません
+・アカウントも削除する場合は、このモジュールを先に実行してください
+  （アカウントがないと、<UserName>.<PC名> の持ち主を確かめられません）
 ・WMI 削除が成功してもフォルダが残る場合があり、その場合は
   Remove-Item によるフォルダ強制削除にフォールバックします
 ・削除されたユーザーの SID / プロファイル情報は Windows から登録解除されます
 
 ■ Post-Apply Verification
-本モジュールは Post-Apply Verification を実装していません。
-New-BatchResult に -Verified は渡していないため、実行履歴の
-Verified 列は空欄になります。
-
-[実装推奨メモ]
-削除後に以下を検証する Step 5.5 を追加することで Verification を実装できます：
-  - Test-Path "$env:SystemDrive\Users\<UserName>" が $false であること
-  - Get-CimInstance Win32_UserProfile で該当 LocalPath が存在しないこと
-両方とも成立した場合のみ -Verified $true を返す実装が可能です。
-（現状は成功カウント／失敗カウントのみで結果を返却）
+削除のあとに、フォルダと Windows の登録（Win32_UserProfile）が
+どちらも残っていないことを確かめます。結果は実行履歴の Verified 列に
+True/False で記録されます。対象が初めからない行（Skipped）は合格と
+みなします。
 
 ■ 使用環境変数
 - $env:SystemDrive     : ユーザープロファイルのベースパス決定に使用
@@ -53,7 +71,8 @@ Verified 列は空欄になります。
 2. profile_list.csv を読み込み、削除対象を一覧表示
 3. 実行確認（Y/N）
 4. 各対象について:
-   - Win32_UserProfile をクエリして WMI 経由で登録解除
-   - WMI 登録が無い（orphan）または削除後もフォルダが残る場合は
-     Remove-Item -Recurse -Force でフォルダ物理削除
+   - 対象をもう一度調べる（一覧の表示後にサインインされた場合に備える）
+   - Windows の登録を WMI 経由で解除
+   - フォルダが残っていれば物理削除
+   - 残っていないことを確認
 5. 成功／スキップ／失敗のカウントを New-BatchResult で返却
