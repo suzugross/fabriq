@@ -1917,7 +1917,13 @@ if ($isResuming -and -not $isFlexResuming) {
             Remove-ResumeState
         }
         else {
-            Show-Warning "Remaining modules were NOT executed ($resumeAbortReason). Fix the problem above and relaunch Fabriq to resume."
+            # The host names are fixed when the host is selected and come back with
+            # every resume, so a relaunch cannot supply them.
+            $resumeHint = if ($resumeAbortReason -eq "HostGroup check failed" -and $env:FABRIQ_HOST_GROUP_COLUMN -ne '1') {
+                "Relaunching does not help: correct hostlist.csv, select the host again with [New Session], and run the profile from the start."
+            }
+            else { "Fix the problem above and relaunch Fabriq to resume." }
+            Show-Warning "Remaining modules were NOT executed ($resumeAbortReason). $resumeHint"
             # Record the abort as an Error so the completion banner, checklist
             # and history reflect it instead of reporting a clean completion
             # (same recording pattern as the RunOnce failure in Invoke-BatchExecution).
@@ -2046,7 +2052,13 @@ if ($isFlexResuming) {
                 # Invoke-BatchExecution removes resume_state on natural completion.
             }
             else {
-                Show-Warning "Remaining modules were NOT executed ($resumeAbortReason). Fix the problem above and relaunch Fabriq to resume."
+                # The host names are fixed when the host is selected and come back with
+                # every resume, so a relaunch cannot supply them.
+                $resumeHint = if ($resumeAbortReason -eq "HostGroup check failed" -and $env:FABRIQ_HOST_GROUP_COLUMN -ne '1') {
+                    "Relaunching does not help: correct hostlist.csv, select the host again with [New Session], and run the profile from the start."
+                }
+                else { "Fix the problem above and relaunch Fabriq to resume." }
+                Show-Warning "Remaining modules were NOT executed ($resumeAbortReason). $resumeHint"
                 # Record the abort as an Error (see the Linear path above).
                 Add-ExecutionResult -Operation "[RESTART]" -Status "Error" -Message "Resume aborted: $resumeAbortReason (remaining modules not executed)" -Order $flexRestartOrder -ProfileName $resumeState.ProfileName
                 $null = Write-ExecutionHistory -ModuleName "[RESTART]" -Category "System" -Status "Error" -Message "Resume aborted: $resumeAbortReason (remaining modules not executed)" -Order $flexRestartOrder -ProfileName $resumeState.ProfileName

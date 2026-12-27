@@ -315,7 +315,41 @@ Describe 'HostGroup' {
             if ($Uses) {
                 Test-Path -LiteralPath $script:tmpResume | Should -BeTrue
                 $script:Recorded | Should -Contain '10:Error'
+                Should -Invoke Show-Warning -Exactly -Times 1 -ParameterFilter { $Message -like '*New Session*' }
+                Should -Invoke Show-Warning -Exactly -Times 0 -ParameterFilter { $Message -like '*relaunch Fabriq to resume*' }
             }
+        }
+
+        It '<Mode> resume with several names in one row: stops, and a relaunch is the right advice' -ForEach @(
+            @{ Mode = 'Linear' }
+            @{ Mode = 'Flex' }
+        ) {
+            $group = 'GroupA;GroupB'
+            $csv = New-Profile -Rows @(@{ Order = 20; ScriptPath = 'standard/app/app.ps1'; Enabled = 1; HostGroup = $group })
+            @{
+                ProfilePath = $csv; ProfileName = 'P'; ResumeAfterOrder = 10; AutoPilot = $true
+                CompletedModules = @(); SelectedOrders = @(10, 20); ProfileStartTime = (Get-Date).ToString('o')
+                HostEnvironment = @{ SELECTED_KANRI_NO = 'K-1'; SELECTED_NEW_PCNAME = 'TEST-PC'; SELECTED_HOST_GROUP = 'GroupA'; FABRIQ_HOST_GROUP_COLUMN = '1' }
+            } | ConvertTo-Json -Depth 5 | Out-File -FilePath $script:tmpResume -Encoding UTF8
+            $resumeState = Load-ResumeState
+            Restore-HostEnvironment -HostEnv $resumeState.HostEnvironment
+            $isResuming = $true; $isFlexResuming = ($Mode -eq 'Flex'); $flexAutoContinue = $true
+            $allModules = $script:AllModules
+            Mock Invoke-BatchExecution { }
+            Mock Invoke-FlexProfileLoop { }
+
+            $tokens = $null; $parseErrors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                (Join-Path $script:RepoRoot 'kernel\main.ps1'), [ref]$tokens, [ref]$parseErrors)
+            $start = if ($Mode -eq 'Flex') { 'if ($isFlexResuming) {' } else { 'if ($isResuming -and -not $isFlexResuming) {' }
+            $block = @($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith($start) })
+            $block.Count | Should -Be 1
+            . ([scriptblock]::Create($block[0].Extent.Text))
+
+            Should -Invoke Invoke-BatchExecution -Exactly -Times 0
+            Test-Path -LiteralPath $script:tmpResume | Should -BeTrue
+            Should -Invoke Show-Warning -Exactly -Times 1 -ParameterFilter { $Message -like '*relaunch Fabriq to resume*' }
+            Should -Invoke Show-Warning -Exactly -Times 0 -ParameterFilter { $Message -like '*New Session*' }
         }
     }
 
