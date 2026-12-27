@@ -16,6 +16,13 @@
 ## [Unreleased]
 
 ### Changed
+- modules/standard/evidence_config (v1.9.0 → v1.10.0 / MINOR): **実行ユーザーの RSoP データがない PC で、24 番（Group Policy Report）が
+  失敗して AutoPilot が止まる問題を修正**。Sysprep のあとの PC で、`gpresult /h` が 0 を返すのにファイルを作らないことがあった。
+  このときだけ `gpresult /scope computer /h` で取り直し、コンピュータ側だけを記録する。
+  - 24 番は Partial になり、`manifest.json` の reason とサマリに、ユーザー側がないことを書く。失敗には数えない。
+  - 終了コードが 0 以外のとき、取り直してもファイルがないときは、これまでどおり Failed。
+  - サマリに `Report scope` の行を追加。
+  - テスト tests/modules/evidence_config/GroupPolicyReport.tests.ps1 を追加。
 - modules/standard/bloatware_remove (v1.0.1 → v1.1.0 / MINOR): **終了コードではなく、アプリの登録が消えたかどうかで判定するようにした**。
   Copilot のように、消えたのに 0 以外を返すアプリが Error になっていた。逆に、0 を返して何も消さないものは Success になっていた。
   - 0 を返したのに残っている場合は、最大 30 秒待ってから失敗にする。3010 / 1641 で残っている場合は再起動待ち（Success、Verified=False）。

@@ -125,7 +125,14 @@ evidence_list.csv（v1.7.0 以降）
      有効）
    - サマリ TXT には HTML サイズ・ドメイン参加状態・実行ユーザー名を
      記録（Excel 集計向け）
-   - gpresult が exit code 非ゼロまたは HTML 不在なら Failed
+   - 実行ユーザーの RSoP データがない PC（Sysprep のあとなど）では、
+     gpresult は exit code 0 を返すのに HTML を作らない。このときだけ
+     gpresult /scope computer /h で取り直し、コンピュータ側だけを記録する
+     （v1.10.0）。セクションは Partial になり、manifest.json の reason と
+     サマリ TXT の「Report scope: Computer only」で見分けられる。
+     失敗には数えないので、AutoPilot は止まらない
+   - ユーザー側も必要なときは、gpupdate /force のあとに流し直す
+   - gpresult が exit code 非ゼロ、または取り直しても HTML がなければ Failed
    - 実行時間は 5〜30 秒（環境依存。AD 配下で大きい）
 25. Certificates（25_Certificates.csv） ※v1.4.0 で追加
    - 4 ストア統合の単一 CSV、Store 列で識別

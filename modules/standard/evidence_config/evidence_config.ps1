@@ -2029,6 +2029,9 @@ Close-Section -Status $sectionStatus -Reason $sectionReason
 # NOT the eventual end-user. Computer-side reflects the actual machine
 # GPO state which is the audit-relevant portion. This caveat is documented
 # in Guide.txt.
+# When the executing user has no RSoP data (seen after Sysprep), gpresult
+# returns 0 but writes no file at all, not even the computer side. In that
+# case only, the computer side is collected alone and the section is Partial.
 # ----------------------------------------
 if (Test-SectionEnabled "24") {
 Start-Section -Id "24" -Title "Group Policy Report" -FileName "24_GroupPolicySummary.txt"
@@ -2067,8 +2070,33 @@ try {
 
         Out-Log "gpresult exit code:   $gpExit"
 
-        if ($gpExit -ne 0 -or -not (Test-Path $tempHtml)) {
+        if ($gpExit -ne 0) {
             throw "gpresult failed (exit=$gpExit, temp html present=$(Test-Path $tempHtml))"
+        }
+
+        # Judged by exit code and file only: the message text is localized.
+        if (-not (Test-Path $tempHtml)) {
+            Out-Log ""
+            Out-Log "[WARN] gpresult returned 0 but wrote no report. Retrying with the computer side only." -Color Yellow
+            Out-Log ""
+
+            $gpStdout = & gpresult /scope computer /h $tempHtml /f 2>&1
+            $gpRetryExit = $LASTEXITCODE
+
+            foreach ($line in $gpStdout) {
+                Out-Log "  $line"
+            }
+            Out-Log ""
+
+            # Keep "gpresult exit code" for the first run only: consumers read it by name.
+            Out-Log "Computer-only retry exit code: $gpRetryExit"
+
+            if ($gpRetryExit -ne 0 -or -not (Test-Path $tempHtml)) {
+                throw "gpresult failed (exit=$gpExit, no report; computer-only retry exit=$gpRetryExit, temp html present=$(Test-Path $tempHtml))"
+            }
+
+            $sectionStatus = 'Partial'
+            $sectionReason = "User-side RSoP not available for the executing user; the report has the computer side only"
         }
 
         # Move to final evidence location
@@ -2098,7 +2126,14 @@ try {
         Out-Log "(Could not query domain status: $_)" -Color Yellow
     }
     Out-Log "ExecutingUser:        $env:USERNAME"
-    Out-Log "(NOTE: user-side RSoP reflects the executing user, not the end-user.)"
+    if ($sectionStatus -eq 'Partial') {
+        Out-Log "Report scope:         Computer only"
+        Out-Log "(NOTE: the executing user has no RSoP data, so the user side is not in the report.)"
+    }
+    else {
+        Out-Log "Report scope:         Computer and user"
+        Out-Log "(NOTE: user-side RSoP reflects the executing user, not the end-user.)"
+    }
 
     Add-SectionFile "24_GroupPolicy.html"
     $sectionCount++
