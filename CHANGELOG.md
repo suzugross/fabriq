@@ -16,6 +16,13 @@
 ## [Unreleased]
 
 ### Changed
+- modules/standard/acl_config (v1.1.0 → v1.2.0 / MINOR): **終了コードではなく、項目を 1 つずつ照合して成否を決めるようにした**。
+  `icacls` は `/C` を付けると、処理できない項目があっても終了コード 0 を返すため、一部だけの保存や復元が Success になっていた。
+  - 保存: 全項目がそろったときだけ、前回の控えと入れ替える。これまでは、読めないフォルダを除いた控えで上書きしていた。
+  - 復元: Post-Apply Verification に対応。復元した後に保存し直し、控えと比べる。控えにある項目が消えていれば Verified=False。
+  - **動作の変更**: 控えのない復元、`Id` とフォルダ名が同じ 2 行、相対パス、ファイルの指定は Error にする。
+  - 控えの形式と CSV の列は変わらない。1.1.0 以前の控えも復元できる。
+  - テスト tests/modules/acl_config/BackupRestore.tests.ps1 を追加。
 - modules/standard/profile_delete (v1.2.1 → v1.3.0 / MINOR): **同じ名前のローカルアカウントのプロファイルを、フォルダ名が
   違っても削除するようにした**。同じ名前のフォルダが先にあると、Windows は `<UserName>.<PC名>` で作る。これまでは残ったまま
   Skipped・Verified=True になっていた。アカウントは SID で照合する。
@@ -46,6 +53,10 @@
   既定プロファイルにも書くが、初回サインインで上書きされ、新規ユーザーには残らなかった。
 
 ### Fixed
+- modules/standard/acl_config (v1.2.0): **フォルダの中にリンクがあると、対象の外にあるリンク先のアクセス権まで復元で
+  書き換えていた**のを修正。リンクとリンク先は、保存も復元もしない。
+- modules/standard/acl_config (v1.2.0): `D:\SharedData` のようなドライブ直下のフォルダを復元できない、`D:\` や末尾が `\` の
+  パスを保存できない、`[ ]` を含むパスを「見つからない」とする、の 3 点を修正。
 - modules/standard/profile_delete (v1.2.1 → v1.3.0): `UserName` の `[` `]` がワイルドカードとして働き、`user[1]` と書くと
   `user1` を削除していた。名前は完全一致で比べる。
 - modules/standard/profile_delete (v1.2.1 → v1.3.0): プロファイルの一覧を読めないとき、登録のないフォルダとみなして

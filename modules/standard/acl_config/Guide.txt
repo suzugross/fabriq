@@ -5,11 +5,8 @@ ACL Backup / Restore Module
 [Overview]
 Hybrid ACL backup and restore using icacls.
 - Backup: Saves full directory ACLs + individual backups for non-inherited subdirectories
-- Restore: Restores full ACLs first, then overwrites with individual non-inherited backups
-
-This hybrid approach solves two problems:
-1. Full icacls /save /T alone may produce slightly incorrect ACLs for non-inherited subdirectories
-2. Saving every subdirectory individually is accurate but extremely slow for large trees
+- Restore: Restores full ACLs first, then overwrites with individual non-inherited backups,
+  and compares every item with the backup
 
 [Prerequisites]
 - Administrator privileges required (enforced by Test-AdminPrivilege)
@@ -19,7 +16,10 @@ This hybrid approach solves two problems:
 [CSV Columns: acl_list.csv]
 - Enabled    : 1 = process, 0 = skip
 - Id         : Unique identifier (used in backup folder naming)
+  ※ Id とフォルダ名の両方が同じ行が 2 つあると、控えを上書きし合うため、どちらも Error にします。
 - TargetPath : Root directory path to backup/restore (supports %ENV% variables)
+  ※ フルパスで書きます。D:\ のようなドライブ全体も指定できます（System Volume Information と
+    $RECYCLE.BIN は対象から外します）。相対パスとファイルは Error にします。
   ※ Expand-UserEnvironmentVariables により %USERPROFILE%, %SystemDrive%, %ProgramData%,
     %SELECTED_NEW_PCNAME% 等の環境変数を展開してからパスとして利用します。
 - Description: Display label
@@ -31,7 +31,7 @@ This hybrid approach solves two problems:
   backup/{Id}_{SafeName}/
     _full_acl.txt        : Full recursive icacls /save /T output
     _manifest.csv        : List of non-inherited subdirectories with mapping info
-    individual/          : Individual icacls /save /T for each non-inherited subdir
+    individual/          : One file (same format) for each non-inherited subdir
       {hash}_acl.txt     : Per-subdirectory backup (hash = SHA256 of relative path)
 
 [Usage]
@@ -45,31 +45,35 @@ This hybrid approach solves two problems:
    - Deeper paths are restored last, ensuring the most specific ACLs win
 
 [Notes]
-- Symbolic links and junctions are excluded from scanning
-- If no non-inherited subdirectories are found, only full backup is created
-- Restore requires a prior backup (run ACL Backup first)
+- Restore requires a prior backup (run ACL Backup first). Without one, the row is an Error
 - _manifest.csv maps relative paths to hash-based backup filenames
+
+■ 保存の動作
+・全項目のアクセス権を保存できたときだけ、前回の控えと入れ替えます。読めない項目が 1 つでもあれば
+  Error にして、その項目を表示し、前回の控えを残します。
+・入れ替えの途中で止まった場合は、次に実行したときに前回の控えを元に戻します。
+
+■ 復元の動作
+・控えにある項目だけを戻します。保存した後に増えたファイルやフォルダには触りません（件数を表示）。
+・保存した後に消えた項目があると、残っている項目は復元し、Verified を FAIL にして件数を表示します。
+・所有者と監査の設定は、保存も復元もしません（アクセス権だけが対象です）。
+
+■ リンクの扱い
+・フォルダの中にあるジャンクションとシンボリックリンクは、リンク自身もリンク先も、保存も復元もしません。
+  1.1.0 以前の控えにリンク先の項目が入っていても、復元のときに除きます。
 
 ■ AutoPilot
 AutoPilot モードでは確認（Confirm-ModuleExecution）をスキップして、
 CSV の設定に従って自動的にバックアップ／リストアを実行します。
 
 ■ Post-Apply Verification
-本モジュールは Post-Apply Verification を実装していません。
-New-ModuleResult / New-BatchResult に -Verified は渡していないため、
-実行履歴の Verified 列は空欄になります。
-
-[Verification を実装しない理由]
-・icacls /save で書き出した ACL テキストと現在の ACL の厳密比較は、
-  継承フラグ・SID 解決・順序・差分検出のすべてを考慮する必要があり、
-  誤 PASS（false positive）のリスクが非常に高いためです。
-・安易な Test-Path 等では「ACL が期待どおり復元されたか」を正確に
-  検証できず、「PASS と表示されたが実際は不一致」という最悪のケースを
-  誘発する恐れがあります。
-・安全性を優先し、内容ハッシュ比較や厳密な SDDL 比較等の確実な検証を
-  実装しない限り Verification は意図的に非実装としています。
-・検証は icacls /save の出力テキストを目視比較するか、外部ツールで
-  実施してください。
+・ACL Restore は、復元した後にもう一度 icacls でアクセス権を保存し、控えと 1 項目ずつ比べます。
+  継承を切っているかどうかと、すべてのアクセス権の項目（順番も含む）を比べます。
+・次のどれかがあると Verified は FAIL になります。
+    - 控えと違う項目、または読めない項目がある（Status も Error / Partial）
+    - 控えにあるのに、フォルダから消えている項目がある（Status は Success のまま）
+・上の階層から引き継ぐアクセス権が保存したときと変わっていると、その分が違いとして出ることがあります。
+・ACL Backup は Verified を出しません。保存できない項目があれば、Status が Error になります。
 
 ■ 使用環境変数
 - %USERPROFILE% / %SystemDrive% / %ProgramData% 等の標準環境変数

@@ -3,11 +3,14 @@
 # ========================================
 # Backs up directory ACLs using a hybrid approach:
 # 1. Full recursive icacls /save /T for the entire tree
-# 2. Individual icacls /save /T for subdirectories with inheritance disabled
+# 2. One extra file per subdirectory with inheritance disabled
+#
+# The new backup is made in a work folder and replaces the old one only when
+# every item was saved.
 #
 # [NOTES]
 # - Administrator privileges required
-# - Symbolic links and junctions are excluded from scanning
+# - Symbolic links and junctions, and what they point to, are left out
 # - Backup files are stored under backup/{Id}_{SafeName}/
 # ========================================
 
@@ -19,21 +22,9 @@ Write-Host ""
 
 
 # ========================================
-# Local helper functions
+# Shared library
 # ========================================
-function Get-PathHash {
-    param([string]$RelativePath)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($RelativePath.ToLower())
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $hash = $sha.ComputeHash($bytes)
-    return ($hash[0..7] | ForEach-Object { $_.ToString("x2") }) -join ""
-}
-
-function Get-SafeDirectoryName {
-    param([string]$Path)
-    $leaf = Split-Path $Path -Leaf
-    return ($leaf -replace '[\\/:*?"<>|]', '_')
-}
+. (Join-Path $PSScriptRoot "lib\AclFile.ps1")
 
 
 # ========================================
@@ -78,66 +69,28 @@ if (-not $icaclsCmd) {
 # Step 3: Pre-execution display (dry-run)
 # ========================================
 $backupBaseDir = Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot "backup") -ForWrite
+$plan = @(Get-AclRowPlan -Items $enabledItems -BackupBase $backupBaseDir)
 
 Write-Host "========================================" -ForegroundColor Yellow
 Write-Host "ACL Backup Targets" -ForegroundColor Yellow
 Write-Host "========================================" -ForegroundColor Yellow
 Write-Host ""
 
-# Pre-scan: collect non-inherited directory info for each target
-$scanResults = @{}
-
-foreach ($item in $enabledItems) {
-    $displayName = if ($item.Description) { $item.Description } else { $item.TargetPath }
-    $safeName = Get-SafeDirectoryName $item.TargetPath
-    $backupDir = Join-Path $backupBaseDir "$($item.Id)_$safeName"
-
-    # Target path existence check
-    if (-not (Test-Path $item.TargetPath)) {
-        Write-Host "  [NOT FOUND] $displayName" -ForegroundColor Red
-        Write-Host "    Path: $($item.TargetPath)" -ForegroundColor DarkGray
-        Write-Host ""
-        continue
+foreach ($row in $plan) {
+    if ($row.State -eq 'Blocked') {
+        Write-Host "  [BLOCKED] $($row.DisplayName)" -ForegroundColor Red
+        Write-Host "    $($row.Reason)" -ForegroundColor DarkGray
     }
-
-    # Scan for non-inherited subdirectories
-    $totalDirs = 0
-    $nonInheritedDirs = @()
-    $scanWarnings = 0
-
-    try {
-        $subdirs = @(Get-ChildItem -Path $item.TargetPath -Directory -Recurse -Attributes !ReparsePoint -ErrorAction SilentlyContinue)
-        $totalDirs = $subdirs.Count
-
-        foreach ($subdir in $subdirs) {
-            try {
-                $acl = Get-Acl -Path $subdir.FullName -ErrorAction Stop
-                if ($acl.AreAccessRulesProtected) {
-                    $nonInheritedDirs += $subdir
-                }
-            }
-            catch {
-                $scanWarnings++
-            }
-        }
+    elseif ($row.State -eq 'Absent') {
+        Write-Host "  [NOT FOUND] $($row.DisplayName)" -ForegroundColor Red
+        Write-Host "    Path: $($row.Path)" -ForegroundColor DarkGray
     }
-    catch {
-        Show-Warning "Failed to scan subdirectories: $_"
-    }
-
-    $scanResults[$item.Id] = $nonInheritedDirs
-
-    # Display status
-    $backupExists = Test-Path $backupDir
-    $statusLabel = if ($backupExists) { "[OVERWRITE]" } else { "[NEW]" }
-    $statusColor = if ($backupExists) { "Yellow" } else { "Green" }
-
-    Write-Host "  $statusLabel $displayName" -ForegroundColor $statusColor
-    Write-Host "    Path: $($item.TargetPath)" -ForegroundColor DarkGray
-    Write-Host "    Subdirectories: $totalDirs total, $($nonInheritedDirs.Count) non-inherited" -ForegroundColor DarkGray
-    Write-Host "    Backup: $backupDir" -ForegroundColor DarkGray
-    if ($scanWarnings -gt 0) {
-        Write-Host "    Scan warnings: $scanWarnings (access denied)" -ForegroundColor DarkYellow
+    else {
+        $label = if ($row.BackupExists) { "[OVERWRITE]" } else { "[NEW]" }
+        $color = if ($row.BackupExists) { "Yellow" } else { "Green" }
+        Write-Host "  $label $($row.DisplayName)" -ForegroundColor $color
+        Write-Host "    Path: $($row.Path)" -ForegroundColor DarkGray
+        Write-Host "    Backup: $($row.BackupDir)" -ForegroundColor DarkGray
     }
     Write-Host ""
 }
@@ -162,159 +115,123 @@ $successCount = 0
 $skipCount    = 0
 $failCount    = 0
 
-foreach ($item in $enabledItems) {
-    $displayName = if ($item.Description) { $item.Description } else { $item.TargetPath }
-    $safeName = Get-SafeDirectoryName $item.TargetPath
+$workBase     = Join-Path $backupBaseDir ".work"
+$previousBase = Join-Path $backupBaseDir ".previous"
 
+foreach ($row in $plan) {
     Write-Host "----------------------------------------" -ForegroundColor White
-    Write-Host "Backing up: $displayName" -ForegroundColor Cyan
+    Write-Host "Backing up: $($row.DisplayName)" -ForegroundColor Cyan
     Write-Host "----------------------------------------" -ForegroundColor White
 
-    # ----------------------------------------
-    # Pre-check: target path existence
-    # ----------------------------------------
-    if (-not (Test-Path $item.TargetPath)) {
-        Show-Skip "Path not found: $($item.TargetPath)"
+    if ($row.State -eq 'Blocked') {
+        Show-Error $row.Reason
+        Write-Host ""
+        $failCount++
+        continue
+    }
+    if ($row.State -eq 'Absent') {
+        Show-Skip $row.Reason
         Write-Host ""
         $skipCount++
         continue
     }
 
-    # Destructive path guard (CLAUDE.md section 8): Id comes from the CSV
-    # and becomes part of a directory that is recursively deleted below.
-    # Reject anything that is not a safe single path component (fail-closed).
-    if (-not (Test-FabriqSafePathComponent -Value ([string]$item.Id))) {
-        Show-Error "Invalid Id in CSV: '$($item.Id)' (not a safe path component)"
-        $failCount++
-        Write-Host ""
-        continue
-    }
-
-    # ----------------------------------------
-    # Main processing
-    # ----------------------------------------
+    $target = $row.Target
+    $name = $row.BackupName
     try {
-        # Phase A: Prepare backup directory
-        $backupDir = Join-Path $backupBaseDir "$($item.Id)_$safeName"
-        $individualDir = Join-Path $backupDir "individual"
+        Repair-AclBackup -BackupBase $backupBaseDir -Name $name
 
-        # Containment assert: never delete anything outside the module's
-        # backup directory (belt-and-suspenders behind the guard above).
-        $baseFull = [System.IO.Path]::GetFullPath($backupBaseDir).TrimEnd('\').ToLowerInvariant()
-        $dirFull  = [System.IO.Path]::GetFullPath($backupDir).TrimEnd('\').ToLowerInvariant()
-        if (-not $dirFull.StartsWith($baseFull + '\')) {
-            throw "Backup directory escapes backup base: $backupDir"
-        }
+        # Phase A: List the folder first, so that the work files are not in it
+        Show-Info "Listing the folder..."
+        $tree = Get-AclTree -Target $target
+        Show-Info "Items: $($tree.Items.Count), links left out: $($tree.Links.Count)"
 
-        if (Test-Path $backupDir) {
-            Remove-Item -Path $backupDir -Recurse -Force
-        }
-        New-Item -ItemType Directory -Path $individualDir -Force | Out-Null
+        # Phase B: Full tree backup into the work folder
+        Remove-AclWorkFolder -Base $workBase -Name $name
+        $workDir = Join-Path $workBase $name
+        $individualDir = Join-Path $workDir "individual"
+        New-Item -ItemType Directory -Path $individualDir -Force -ErrorAction Stop | Out-Null
 
-        # Phase B: Full tree backup
-        $fullBackupFile = Join-Path $backupDir "_full_acl.txt"
         Show-Info "Phase 1: Full tree backup..."
-        Show-Info "  icacls `"$($item.TargetPath)`" /save `"$fullBackupFile`" /T /C"
-
-        $proc = Start-Process -FilePath "icacls.exe" `
-            -ArgumentList "`"$($item.TargetPath)`" /save `"$fullBackupFile`" /T /C" `
-            -Wait -NoNewWindow -PassThru -ErrorAction Stop
-
-        if ($proc.ExitCode -ne 0) {
-            Show-Error "Full backup failed (ExitCode=$($proc.ExitCode))"
-            $failCount++
-            Write-Host ""
-            continue
+        $fullFile = Join-Path $workDir "_full_acl.txt"
+        $saved = Save-AclTree -Target $target -Tree $tree -TempFile $fullFile
+        if ($saved.Missing.Count -gt 0) {
+            Show-Error "Could not read $($saved.Missing.Count) item(s):"
+            Show-AclItemList -Target $target -Keys $saved.Missing
+            throw "The backup is not complete, so it was not kept. An earlier backup is unchanged."
         }
-        Show-Success "Full tree backup completed"
+        Write-AclFile -Path $fullFile -Prefix $target.Prefix -Entries $saved.Entries -Keys $saved.Keys
 
-        # Phase C: Individual backups for non-inherited subdirectories
-        $nonInheritedDirs = $scanResults[$item.Id]
-        $manifestEntries = @()
-        $indivFail = 0
-
-        if ($nonInheritedDirs.Count -eq 0) {
-            Show-Info "No non-inherited subdirectories found (full backup is sufficient)"
+        # Phase C: One file per subdirectory with inheritance disabled
+        $groups = New-Object System.Collections.Specialized.OrderedDictionary ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($key in $saved.Keys) {
+            if ($key -and $tree.Items[$key] -and (Get-ComparableSddl $saved.Entries[$key]).StartsWith('D:P')) {
+                $groups[$key] = New-Object 'System.Collections.Generic.List[string]'
+            }
         }
-        else {
-            Show-Info "Phase 2: Individual backups for $($nonInheritedDirs.Count) non-inherited subdirectories..."
-            $current = 0
-            $indivSuccess = 0
-
-            foreach ($subdir in $nonInheritedDirs) {
-                $current++
-                $relativePath = $subdir.FullName.Substring($item.TargetPath.Length).TrimStart('\')
-                $hash = Get-PathHash $relativePath
-                $backupFileName = "${hash}_acl.txt"
-                $indivBackupFile = Join-Path $individualDir $backupFileName
-
-                # Calculate depth for restore ordering
-                $depth = ($relativePath.Split('\') | Where-Object { $_ -ne '' }).Count
-
-                Write-Host "  [$current/$($nonInheritedDirs.Count)] $relativePath" -ForegroundColor DarkGray
-
-                $indivProc = Start-Process -FilePath "icacls.exe" `
-                    -ArgumentList "`"$($subdir.FullName)`" /save `"$indivBackupFile`" /T /C" `
-                    -Wait -NoNewWindow -PassThru -ErrorAction Stop
-
-                if ($indivProc.ExitCode -ne 0) {
-                    # Do NOT record failed saves in the manifest - a
-                    # phantom entry makes the restore grab a file that
-                    # does not exist. The subtree is still covered by
-                    # the Phase 1 full-tree backup.
-                    Show-Warning "  Individual backup failed (ExitCode=$($indivProc.ExitCode)): $relativePath"
-                    $indivFail++
-                }
-                else {
-                    $indivSuccess++
-                    $manifestEntries += [PSCustomObject]@{
-                        RelativePath = $relativePath
-                        Hash         = $hash
-                        BackupFile   = $backupFileName
-                        Depth        = $depth
-                    }
+        if ($groups.Count -gt 0) {
+            foreach ($key in $saved.Keys) {
+                foreach ($parent in (Get-ParentKeys $key)) {
+                    if ($groups.Contains($parent)) { $groups[$parent].Add($key) }
                 }
             }
-
-            Show-Info "Individual backups: $indivSuccess succeeded, $indivFail failed"
         }
+        $manifestEntries = @(foreach ($folder in $groups.Keys) {
+            $hash = Get-PathHash $folder
+            $leaf = [System.IO.Path]::GetFileName($folder)
+            $entries = New-Object System.Collections.Specialized.OrderedDictionary ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($key in $groups[$folder]) {
+                $entries[$key.Substring($folder.Length).TrimStart('\')] = $saved.Entries[$key]
+            }
+            Write-AclFile -Path (Join-Path $individualDir "${hash}_acl.txt") -Prefix $leaf -Entries $entries -Keys @($entries.Keys)
+            [PSCustomObject]@{
+                RelativePath = $folder
+                Hash         = $hash
+                BackupFile   = "${hash}_acl.txt"
+                Depth        = $folder.Split('\').Count
+            }
+        })
+        Show-Info "Phase 2: $($manifestEntries.Count) subdirectories with inheritance disabled"
 
         # Phase D: Write manifest CSV
-        $manifestPath = Join-Path $backupDir "_manifest.csv"
+        $manifestPath = Join-Path $workDir "_manifest.csv"
         if ($manifestEntries.Count -gt 0) {
-            $manifestEntries | Export-Csv -Path $manifestPath -NoTypeInformation -Encoding UTF8 -Force
+            $manifestEntries | Export-Csv -LiteralPath $manifestPath -NoTypeInformation -Encoding UTF8 -Force -ErrorAction Stop
         }
         else {
-            # Write empty manifest with headers
-            [PSCustomObject]@{
-                RelativePath = ""
-                Hash         = ""
-                BackupFile   = ""
-                Depth        = ""
-            } | Export-Csv -Path $manifestPath -NoTypeInformation -Encoding UTF8 -Force
-            # Overwrite with header-only content
-            "RelativePath,Hash,BackupFile,Depth" | Set-Content -Path $manifestPath -Encoding UTF8
+            "RelativePath,Hash,BackupFile,Depth" | Set-Content -LiteralPath $manifestPath -Encoding UTF8 -ErrorAction Stop
         }
 
-        # A failed individual backup compromises restore fidelity (the
-        # subdir's non-inherited ACL can be clobbered by inheritance
-        # propagation at restore time) - count the item as Fail instead
-        # of the previous unconditional Success.
-        if ($indivFail -gt 0) {
-            Show-Error "Completed with errors: $indivFail/$($nonInheritedDirs.Count) individual backups failed: $displayName"
-            $failCount++
+        # Phase E: Replace the old backup. It stays in .previous until the
+        # new one is in place, see Repair-AclBackup.
+        if (Test-Path -LiteralPath $row.BackupDir) {
+            New-Item -ItemType Directory -Path $previousBase -Force -ErrorAction Stop | Out-Null
+            [System.IO.Directory]::Move($row.BackupDir, (Join-Path $previousBase $name))
         }
-        else {
-            Show-Success "Completed: $displayName (full + $($nonInheritedDirs.Count) individual)"
-            $successCount++
-        }
+        [System.IO.Directory]::Move($workDir, $row.BackupDir)
+        Repair-AclBackup -BackupBase $backupBaseDir -Name $name
+
+        Show-Success "Completed: $($row.DisplayName) ($($saved.Keys.Count) items)"
+        $successCount++
     }
     catch {
-        Show-Error "Failed: $displayName : $_"
+        Show-Error "Failed: $($row.DisplayName) : $_"
         $failCount++
+        try { Repair-AclBackup -BackupBase $backupBaseDir -Name $name }
+        catch { Show-Error "Could not put the earlier backup back: $_" }
+    }
+    finally {
+        try { Remove-AclWorkFolder -Base $workBase -Name $name }
+        catch { Show-Warning "Could not delete the work folder: $_" }
     }
 
     Write-Host ""
+}
+
+foreach ($folder in $workBase, $previousBase) {
+    if ((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -Force).Count -eq 0) {
+        Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
+    }
 }
 
 

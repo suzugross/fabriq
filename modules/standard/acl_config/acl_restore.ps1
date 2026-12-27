@@ -5,10 +5,14 @@
 # 1. Full restore from icacls /restore (bulk ACLs)
 # 2. Individual overrides for non-inherited subdirectories (shallow-to-deep)
 #
+# After that the ACLs are saved again and compared with the backup, item by
+# item (Post-Apply Verification).
+#
 # [NOTES]
 # - Administrator privileges required
 # - Requires prior backup from ACL Backup module
 # - Restore order: full tree first, then individual overrides (shallow to deep)
+# - Symbolic links and junctions, and what they point to, are not changed
 # ========================================
 
 Write-Host ""
@@ -19,21 +23,9 @@ Write-Host ""
 
 
 # ========================================
-# Local helper functions
+# Shared library
 # ========================================
-function Get-PathHash {
-    param([string]$RelativePath)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($RelativePath.ToLower())
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $hash = $sha.ComputeHash($bytes)
-    return ($hash[0..7] | ForEach-Object { $_.ToString("x2") }) -join ""
-}
-
-function Get-SafeDirectoryName {
-    param([string]$Path)
-    $leaf = Split-Path $Path -Leaf
-    return ($leaf -replace '[\\/:*?"<>|]', '_')
-}
+. (Join-Path $PSScriptRoot "lib\AclFile.ps1")
 
 
 # ========================================
@@ -74,7 +66,7 @@ if (-not $icaclsCmd) {
 }
 
 $backupBaseDir = Resolve-ModuleDataPath -Path (Join-Path $PSScriptRoot "backup")
-if (-not (Test-Path $backupBaseDir)) {
+if (-not (Test-Path -LiteralPath $backupBaseDir)) {
     Show-Error "Backup directory not found: $backupBaseDir"
     Show-Info "Run 'ACL Backup' first to create a backup."
     Write-Host ""
@@ -85,58 +77,26 @@ if (-not (Test-Path $backupBaseDir)) {
 # ========================================
 # Step 3: Pre-execution display (dry-run)
 # ========================================
+$plan = @(Get-AclRowPlan -Items $enabledItems -BackupBase $backupBaseDir -RequireBackup)
+
 Write-Host "========================================" -ForegroundColor Yellow
 Write-Host "ACL Restore Targets" -ForegroundColor Yellow
 Write-Host "========================================" -ForegroundColor Yellow
 Write-Host ""
 
-# Pre-load manifest data for display
-$manifestData = @{}
-
-foreach ($item in $enabledItems) {
-    $displayName = if ($item.Description) { $item.Description } else { $item.TargetPath }
-    $safeName = Get-SafeDirectoryName $item.TargetPath
-    $backupDir = Join-Path $backupBaseDir "$($item.Id)_$safeName"
-    $fullBackupFile = Join-Path $backupDir "_full_acl.txt"
-    $manifestPath = Join-Path $backupDir "_manifest.csv"
-
-    # Target path check
-    $targetExists = Test-Path $item.TargetPath
-    # Backup check
-    $backupExists = Test-Path $fullBackupFile
-
-    if (-not $targetExists) {
-        Write-Host "  [TARGET NOT FOUND] $displayName" -ForegroundColor Red
-        Write-Host "    Path: $($item.TargetPath)" -ForegroundColor DarkGray
-        Write-Host ""
-        continue
+foreach ($row in $plan) {
+    if ($row.State -eq 'Blocked') {
+        Write-Host "  [BLOCKED] $($row.DisplayName)" -ForegroundColor Red
+        Write-Host "    $($row.Reason)" -ForegroundColor DarkGray
     }
-
-    if (-not $backupExists) {
-        Write-Host "  [NO BACKUP] $displayName" -ForegroundColor Red
-        Write-Host "    Path: $($item.TargetPath)" -ForegroundColor DarkGray
-        Write-Host "    Expected: $fullBackupFile" -ForegroundColor DarkGray
-        Write-Host ""
-        continue
-    }
-
-    # Load manifest
-    $manifest = @()
-    if (Test-Path $manifestPath) {
-        $rawManifest = @(Import-Csv -Path $manifestPath -Encoding UTF8 -ErrorAction SilentlyContinue)
-        # Filter out empty rows (header-only manifests)
-        $manifest = @($rawManifest | Where-Object { -not [string]::IsNullOrWhiteSpace($_.RelativePath) })
-    }
-    $manifestData[$item.Id] = $manifest
-
-    Write-Host "  [RESTORE] $displayName" -ForegroundColor Yellow
-    Write-Host "    Path: $($item.TargetPath)" -ForegroundColor DarkGray
-    Write-Host "    Backup: $backupDir" -ForegroundColor DarkGray
-    if ($manifest.Count -gt 0) {
-        Write-Host "    Restore: full tree + $($manifest.Count) individual overrides" -ForegroundColor DarkGray
+    elseif ($row.State -eq 'Absent') {
+        Write-Host "  [TARGET NOT FOUND] $($row.DisplayName)" -ForegroundColor Red
+        Write-Host "    Path: $($row.Path)" -ForegroundColor DarkGray
     }
     else {
-        Write-Host "    Restore: full tree only (no individual overrides)" -ForegroundColor DarkGray
+        Write-Host "  [RESTORE] $($row.DisplayName)" -ForegroundColor Yellow
+        Write-Host "    Path: $($row.Path)" -ForegroundColor DarkGray
+        Write-Host "    Backup: $($row.BackupDir)" -ForegroundColor DarkGray
     }
     Write-Host ""
 }
@@ -163,126 +123,115 @@ Write-Host ""
 $successCount = 0
 $skipCount    = 0
 $failCount    = 0
+$goneCount    = 0
 
-foreach ($item in $enabledItems) {
-    $displayName = if ($item.Description) { $item.Description } else { $item.TargetPath }
-    $safeName = Get-SafeDirectoryName $item.TargetPath
-    $backupDir = Join-Path $backupBaseDir "$($item.Id)_$safeName"
+$tempBase = [System.IO.Path]::GetTempPath()
 
+foreach ($row in $plan) {
     Write-Host "----------------------------------------" -ForegroundColor White
-    Write-Host "Restoring: $displayName" -ForegroundColor Cyan
+    Write-Host "Restoring: $($row.DisplayName)" -ForegroundColor Cyan
     Write-Host "----------------------------------------" -ForegroundColor White
 
-    # ----------------------------------------
-    # Pre-check: target path and backup existence
-    # ----------------------------------------
-    if (-not (Test-Path $item.TargetPath)) {
-        Show-Skip "Target path not found: $($item.TargetPath)"
+    if ($row.State -eq 'Blocked') {
+        Show-Error $row.Reason
+        Write-Host ""
+        $failCount++
+        continue
+    }
+    if ($row.State -eq 'Absent') {
+        Show-Skip $row.Reason
         Write-Host ""
         $skipCount++
         continue
     }
 
-    $fullBackupFile = Join-Path $backupDir "_full_acl.txt"
-    if (-not (Test-Path $fullBackupFile)) {
-        Show-Skip "Backup not found: $fullBackupFile"
-        Write-Host ""
-        $skipCount++
-        continue
-    }
-
-    # ----------------------------------------
-    # Main processing
-    # ----------------------------------------
+    $target = $row.Target
+    $tempName = "fabriq_acl_$([guid]::NewGuid().ToString('N'))"
     try {
-        # Phase A: Full tree restore
-        # icacls /restore requires the parent directory of the original save target
-        $parentPath = Split-Path $item.TargetPath -Parent
+        Repair-AclBackup -BackupBase $backupBaseDir -Name $row.BackupName
+        $backup = Read-AclFile -Path (Join-Path $row.BackupDir "_full_acl.txt") -Prefix $target.Prefix
+        if ($backup.Count -eq 0) { throw "The backup file has no entries for this folder" }
+
+        $tempDir = Join-Path $tempBase $tempName
+        New-Item -ItemType Directory -Path $tempDir -ErrorAction Stop | Out-Null
+        $tempFile = Join-Path $tempDir "acl.txt"
+
+        # Phase A: Full tree restore. Only items that are there now and are
+        # not behind a link go into the file. Restoring a folder can make its
+        # contents readable again, so repeat until nothing new shows up.
         Show-Info "Phase 1: Full tree restore..."
-        Show-Info "  icacls `"$parentPath`" /restore `"$fullBackupFile`" /C"
-
-        $proc = Start-Process -FilePath "icacls.exe" `
-            -ArgumentList "`"$parentPath`" /restore `"$fullBackupFile`" /C" `
-            -Wait -NoNewWindow -PassThru -ErrorAction Stop
-
-        if ($proc.ExitCode -ne 0) {
-            Show-Error "Full restore failed (ExitCode=$($proc.ExitCode))"
-            $failCount++
-            Write-Host ""
-            continue
+        $done = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        while ($true) {
+            $tree = Get-AclTree -Target $target
+            $keys = @(foreach ($key in $backup.Keys) { if ($tree.Items.ContainsKey($key) -and $done.Add($key)) { $key } })
+            if ($keys.Count -eq 0) { break }
+            Write-AclFile -Path $tempFile -Prefix $target.Prefix -Entries $backup -Keys $keys
+            Invoke-Icacls "`"$($target.RestoreArg)`" /restore `"$tempFile`" /C /Q"
         }
-        Show-Success "Full tree restore completed"
 
         # Phase B: Individual overrides (shallow-to-deep order)
-        $manifest = $manifestData[$item.Id]
-        $indivFail = 0
-
-        if ($null -eq $manifest -or $manifest.Count -eq 0) {
-            # Check if manifest file exists but was empty
-            $manifestPath = Join-Path $backupDir "_manifest.csv"
-            if (-not (Test-Path $manifestPath)) {
-                Show-Warning "Manifest not found. Skipping individual overrides."
-            }
-            else {
-                Show-Info "No individual overrides needed"
-            }
+        $manifestPath = Join-Path $row.BackupDir "_manifest.csv"
+        $manifest = @()
+        if (Test-Path -LiteralPath $manifestPath) {
+            $manifest = @(Import-Csv -LiteralPath $manifestPath -Encoding UTF8 -ErrorAction Stop |
+                Where-Object { $_.RelativePath -and $tree.Items.ContainsKey($_.RelativePath) } |
+                Sort-Object { [int]$_.Depth })
         }
-        else {
-            # Sort by depth ascending (shallow first, deep last)
-            $sortedManifest = @($manifest | Sort-Object { [int]$_.Depth })
+        else { Show-Warning "Manifest not found. Skipping individual overrides." }
 
-            Show-Info "Phase 2: Restoring $($sortedManifest.Count) individual non-inherited overrides..."
-            $current = 0
-            $indivSuccess = 0
-
-            foreach ($entry in $sortedManifest) {
-                $current++
-                $indivBackupFile = Join-Path $backupDir "individual\$($entry.BackupFile)"
-
-                if (-not (Test-Path $indivBackupFile)) {
-                    Show-Warning "  [$current/$($sortedManifest.Count)] Backup file not found: $($entry.BackupFile)"
-                    $indivFail++
-                    continue
-                }
-
-                # Restore parent = parent of the non-inherited subdirectory
-                $subdirFullPath = Join-Path $item.TargetPath $entry.RelativePath
-                $subdirParent = Split-Path $subdirFullPath -Parent
-
-                Write-Host "  [$current/$($sortedManifest.Count)] $($entry.RelativePath)" -ForegroundColor DarkGray
-
-                $indivProc = Start-Process -FilePath "icacls.exe" `
-                    -ArgumentList "`"$subdirParent`" /restore `"$indivBackupFile`" /C" `
-                    -Wait -NoNewWindow -PassThru -ErrorAction Stop
-
-                if ($indivProc.ExitCode -ne 0) {
-                    Show-Warning "  Individual restore failed (ExitCode=$($indivProc.ExitCode)): $($entry.RelativePath)"
-                    $indivFail++
-                }
-                else {
-                    $indivSuccess++
-                }
-            }
-
-            Show-Info "Individual restores: $indivSuccess succeeded, $indivFail failed"
+        Show-Info "Phase 2: $($manifest.Count) individual overrides..."
+        foreach ($entry in $manifest) {
+            $file = Join-Path $row.BackupDir "individual\$($entry.BackupFile)"
+            $folder = Get-AclTarget -Path ([System.IO.Path]::Combine($target.Path, $entry.RelativePath))
+            $entries = Read-AclFile -Path $file -Prefix $folder.Prefix
+            $keys = @(foreach ($key in $entries.Keys) {
+                if ($tree.Items.ContainsKey("$($entry.RelativePath)\$key".TrimEnd('\'))) { $key }
+            })
+            if ($keys.Count -eq 0) { continue }
+            Write-AclFile -Path $tempFile -Prefix $folder.Prefix -Entries $entries -Keys $keys
+            Invoke-Icacls "`"$($folder.RestoreArg)`" /restore `"$tempFile`" /C /Q"
         }
 
-        # A failed override means that subdir's non-inherited ACL may
-        # have been clobbered by inheritance propagation during the full
-        # restore - count the item as Fail instead of the previous
-        # unconditional Success.
-        if ($indivFail -gt 0) {
-            Show-Error "Completed with $indivFail failed overrides: $displayName"
+        # ----------------------------------------
+        # Step 5.5: Post-Apply Verification
+        # ----------------------------------------
+        Show-Info "Comparing the folder with the backup..."
+        $now = Save-AclTree -Target $target -Tree $tree -TempFile $tempFile
+        $bad = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($key in $now.Missing) { [void]$bad.Add($key) }
+        $gone = @(foreach ($key in $backup.Keys) {
+            if ($tree.Items.ContainsKey($key)) {
+                if ((Get-ComparableSddl $backup[$key]) -cne (Get-ComparableSddl $now.Entries[$key])) { [void]$bad.Add($key) }
+            }
+            elseif (-not (Test-AclKeyUnder $key $tree.Links) -and -not (Test-AclKeyUnder $key $tree.Unreadable)) { $key }
+        })
+        $added = @(foreach ($key in $tree.Items.Keys) { if (-not $backup.Contains($key)) { $key } })
+
+        if ($tree.Links.Count -gt 0) { Show-Info "Links left alone: $($tree.Links.Count)" }
+        if ($added.Count -gt 0) { Show-Info "Not in the backup, left alone: $($added.Count) item(s)" }
+        if ($gone.Count -gt 0) {
+            Show-Warning "In the backup, but no longer in the folder: $($gone.Count) item(s)"
+            Show-AclItemList -Target $target -Keys $gone
+            $goneCount += $gone.Count
+        }
+
+        if ($bad.Count -gt 0) {
+            Show-Error "Not restored: $($bad.Count) item(s) differ from the backup or cannot be read: $($row.DisplayName)"
+            Show-AclItemList -Target $target -Keys @($bad)
             $failCount++
         }
         else {
-            Show-Success "Completed: $displayName"
+            Show-Success "Completed: $($row.DisplayName) ($($backup.Count - $gone.Count) items)"
             $successCount++
         }
     }
     catch {
-        Show-Error "Failed: $displayName : $_"
+        Show-Error "Failed: $($row.DisplayName) : $_"
         $failCount++
+    }
+    finally {
+        try { Remove-AclWorkFolder -Base $tempBase -Name $tempName }
+        catch { Show-Warning "Could not delete the work folder: $_" }
     }
 
     Write-Host ""
@@ -292,5 +241,11 @@ foreach ($item in $enabledItems) {
 # ========================================
 # Step 6: Result
 # ========================================
+$verified = $null
+if ($failCount -gt 0 -or $goneCount -gt 0) { $verified = $false }
+elseif ($successCount -gt 0) { $verified = $true }
+
+$suffix = if ($goneCount -gt 0) { "($goneCount items in the backup are no longer in the folder)" } else { "" }
+
 return (New-BatchResult -Success $successCount -Skip $skipCount -Fail $failCount `
-    -Title "ACL Restore Results")
+    -Title "ACL Restore Results" -MessageSuffix $suffix -Verified $verified)

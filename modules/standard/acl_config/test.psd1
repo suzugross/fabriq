@@ -10,10 +10,10 @@
             envelope = @{ autopilot = $true; selected = @{}; passphrase = ''; segment = '' }
             fixture = @()   # backup reads ACLs of CSV target paths and writes to backup\ (self-contained); restore needs that backup
             expect = @{ status = @('Success','Skipped'); verified = 'any' }
-            oracle = @{ type = 'self-verified' }   # on the verification-exclusion list (icacls restore false-PASS risk)
+            oracle = @{ type = 'self-verified' }   # acl_backup returns no Verified; an incomplete backup is an Error
             idempotent = @{ secondRun = 'Success' }
             cleanup = 'none'
-            notes = 'Tests acl_backup (self-contained). acl_restore needs a backup fixture + is oracle-hard.'
+            notes = 'Tests acl_backup (self-contained). acl_restore is covered by tests/modules/acl_config/BackupRestore.tests.ps1.'
         }
     )
 }
