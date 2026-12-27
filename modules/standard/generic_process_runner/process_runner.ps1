@@ -210,7 +210,7 @@ foreach ($proc in $processList) {
     # --- Working directory (resolved in Step 2) ---
     $execWorkDir = $proc._WorkDir
 
-    # --- Build the Start-Process arguments ---
+    # --- Build the Start-Process arguments (used when a new window is opened) ---
     $spParams = @{
         FilePath         = $fullPath
         WorkingDirectory = $execWorkDir
@@ -219,10 +219,6 @@ foreach ($proc in $processList) {
 
     if (-not [string]::IsNullOrWhiteSpace($proc.Arguments)) {
         $spParams.ArgumentList = $proc.Arguments
-    }
-
-    if ($proc.NoNewWindow -eq '1') {
-        $spParams.NoNewWindow = $true
     }
 
     # An exe that carries the Mark of the Web makes Start-Process stop at the
@@ -240,10 +236,22 @@ foreach ($proc in $processList) {
     }
 
     try {
-        $process = Start-Process @spParams
-        # Keep the handle: with NoNewWindow, ExitCode is empty when the process
-        # ends before Wait-Process.
-        $null = $process.Handle
+        if ($proc.NoNewWindow -eq '1') {
+            # Not Start-Process: with -NoNewWindow its ExitCode is empty when the
+            # process ends before the handle is read, and a successful run is
+            # then reported as an error.
+            # .NET does not follow Set-Location, so relative paths are made full.
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName         = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($fullPath)
+            $psi.Arguments        = [string]$proc.Arguments
+            $psi.WorkingDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($execWorkDir)
+            $psi.UseShellExecute  = $false
+            $process = [System.Diagnostics.Process]::Start($psi)
+        }
+        else {
+            $process = Start-Process @spParams
+            $null = $process.Handle
+        }
 
         Show-Info "Process started (PID: $($process.Id))"
 

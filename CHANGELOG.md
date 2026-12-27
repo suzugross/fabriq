@@ -60,6 +60,12 @@
   既定プロファイルにも書くが、初回サインインで上書きされ、新規ユーザーには残らなかった。
 
 ### Fixed
+- modules/standard/generic_process_runner (v1.3.0 → v1.3.1 / PATCH)、generic_batch_runner (v1.1.1 → v1.1.2 / PATCH)、
+  acl_config (v1.2.0 → v1.2.1 / PATCH): **すぐに終わるプログラムの終了コードを読めず、成功したのに失敗と数えることがある
+  問題**。`Start-Process` は、ハンドルを読む前に終わったプロセスの終了コードを返せない。`[Diagnostics.Process]::Start` で
+  起動するようにした。generic_process_runner で変わるのは `NoNewWindow=1` の行だけ。
+  - テスト tests/modules/generic_batch_runner/BatchLaunch.tests.ps1、tests/modules/acl_config/BackupRestore.tests.ps1 に、
+    プロセスが早く終わる場合の確認を追加。
 - modules/standard/acl_config (v1.2.0): **フォルダの中にリンクがあると、対象の外にあるリンク先のアクセス権まで復元で
   書き換えていた**のを修正。リンクとリンク先は、保存も復元もしない。
 - modules/standard/acl_config (v1.2.0): `D:\SharedData` のようなドライブ直下のフォルダを復元できない、`D:\` や末尾が `\` の

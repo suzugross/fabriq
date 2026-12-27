@@ -238,11 +238,13 @@ function Write-AclFile {
 
 function Invoke-Icacls {
     param([string]$Arguments)
-    # Start-Process -Wait takes about a second for every call. Reading Handle
-    # first keeps ExitCode available after the process has ended.
-    $proc = Start-Process -FilePath "icacls.exe" -ArgumentList $Arguments `
-        -NoNewWindow -PassThru -ErrorAction Stop
-    $null = $proc.Handle
+    # Not Start-Process: with -Wait it takes about a second for every call, and
+    # without it ExitCode is empty when icacls ends before the handle is read.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName        = 'icacls.exe'
+    $psi.Arguments       = $Arguments
+    $psi.UseShellExecute = $false
+    $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.WaitForExit()
     if ($proc.ExitCode -ne 0) { throw "icacls failed (ExitCode=$($proc.ExitCode)): icacls $Arguments" }
 }

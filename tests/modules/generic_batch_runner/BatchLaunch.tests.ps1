@@ -23,12 +23,14 @@ function Expand-UserEnvironmentVariables { param($Value) return $Value }
 function Remove-ZoneIdentifier { param($Path) }
 function Show-Info { param($Message) Write-Host "[INFO] $Message"; Start-Sleep -Milliseconds 300 }
 '@
-    # The process has already ended when the module gets it, so neither the
-    # handle nor the exit code can be read any more.
+    # A process that Start-Process hands over after it has ended: neither the
+    # handle nor the exit code can be read any more. This happens by chance on
+    # a slow computer, so the modules must not start anything this way.
     $script:LateReturn = $script:SlowInfo + @'
 
 function Start-Process {
     param($FilePath, $ArgumentList, $WorkingDirectory, [switch]$PassThru, [switch]$NoNewWindow)
+    $PSBoundParameters['NoNewWindow'] = $true
     $p = Microsoft.PowerShell.Management\Start-Process @PSBoundParameters
     Start-Sleep -Milliseconds 1000
     return $p
@@ -150,21 +152,21 @@ Describe 'generic_batch_runner: exit codes' {
         $script:CodeOutput | Should -Match 'RESULT Success=3 Skip=0 Fail=2'
     }
 
-    It 'fails with the reason when the exit code cannot be read' {
+    It 'reads the exit code however early the batch ends' {
         $output = Invoke-Runner -Script 'modules\standard\generic_batch_runner\batch_runner.ps1' `
-            -Rows @(New-BatchRow 'lost' $script:RcBat '0') -Prelude $script:LateReturn -Name 'lost'
-        $output | Should -Match '\[ERROR\] lost : finished, but its exit code could not be read'
-        $output | Should -Match 'RESULT Success=0 Skip=0 Fail=1'
+            -Rows @((New-BatchRow 'early' $script:RcBat '0'), (New-BatchRow 'earlybad' $script:RcBat '3')) -Prelude $script:LateReturn -Name 'early'
+        $output | Should -Match '\[SUCCESS\] early \(ExitCode: 0\)'
+        $output | Should -Match '\[ERROR\] earlybad \(ExitCode: 3, Expected: 0\)'
     }
 }
 
 Describe 'generic_process_runner: exit codes' {
     BeforeAll {
         function New-ProcessRow {
-            param($Description, $Code, $NoNewWindow)
+            param($Description, $Code, $NoNewWindow, $WorkingDirectory = '')
             return [PSCustomObject]@{
                 Enabled = 1; Description = $Description; ExecutablePath = "$env:SystemRoot\System32\cmd.exe"
-                Arguments = "/c exit $Code"; WorkingDirectory = ''; TimeoutSec = '0'; SuccessCodes = '0'
+                Arguments = "/c exit $Code"; WorkingDirectory = $WorkingDirectory; TimeoutSec = '0'; SuccessCodes = '0'
                 NoNewWindow = $NoNewWindow; WaitProcessName = ''
             }
         }
@@ -183,9 +185,26 @@ Describe 'generic_process_runner: exit codes' {
         $output | Should -Match 'RESULT Success=2 Skip=0 Fail=1'
     }
 
+    It 'reads the exit code however early the process ends, without a new window' {
+        $output = Invoke-Runner -Script 'modules\standard\generic_process_runner\process_runner.ps1' -Name 'processearly' `
+            -Prelude $script:LateReturn -Rows @((New-ProcessRow 'early' 0 '1'), (New-ProcessRow 'earlybad' 4 '1'))
+        $output | Should -Match '\[SUCCESS\] early \(ExitCode: 0\)'
+        $output | Should -Match '\[ERROR\] earlybad \(ExitCode: 4, Expected: 0\)'
+    }
+
+    It 'runs in a relative working folder, counted from the PowerShell location' {
+        $null = New-Item -ItemType Directory -Path (Join-Path $script:Work 'processdir\sub') -Force
+        $row = New-ProcessRow 'here' 0 '1' '.\sub'
+        $row.Arguments = '/c cd'
+        $output = Invoke-Runner -Script 'modules\standard\generic_process_runner\process_runner.ps1' -Name 'processdir' `
+            -Prelude $script:SlowInfo -Rows @($row)
+        $output | Should -Match '\[SUCCESS\] here \(ExitCode: 0\)'
+        $output | Should -Match '(?m)\\processdir\\sub\s*$'
+    }
+
     It 'fails with the reason when the exit code cannot be read' {
         $output = Invoke-Runner -Script 'modules\standard\generic_process_runner\process_runner.ps1' -Name 'processlost' `
-            -Prelude $script:LateReturn -Rows @(New-ProcessRow 'lost' 0 '1')
+            -Prelude $script:LateReturn -Rows @(New-ProcessRow 'lost' 0 '0')
         $output | Should -Match '\[ERROR\] lost : finished, but its exit code could not be read'
         $output | Should -Match 'RESULT Success=0 Skip=0 Fail=1'
     }

@@ -9,8 +9,9 @@
 # is used, so the backup folder is in TestDrive too. Nothing outside
 # TestDrive is changed, except one free drive letter that is mapped to
 # TestDrive with subst and removed again. No administrator rights needed.
-# The backup privilege is off during the tests: some shells hand it over
-# switched on, and then "deny" does not stop this process from listing.
+# The backup and restore privileges are off during the tests: some shells hand
+# them over switched on, and then "deny" does not stop this process. Without
+# this, a test can pass here and fail on the CI computer.
 # ========================================
 
 BeforeAll {
@@ -81,13 +82,13 @@ BeforeAll {
         @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'fabriq_acl_*').Count
     }
 
-    if (-not ('FabriqTests.BackupPrivilege' -as [type])) {
+    if (-not ('FabriqTests.AclAccess' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 namespace FabriqTests {
-    public static class BackupPrivilege {
+    public static class AclAccess {
         [StructLayout(LayoutKind.Sequential, Pack = 4)]
         struct Tp { public int Count; public long Luid; public int Attr; }
         [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
@@ -96,21 +97,29 @@ namespace FabriqTests {
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string s, string n, out long luid);
         [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool all, ref Tp n, int len, out Tp old, out int ret);
         // Returns true when the privilege was on before.
-        public static bool Set(bool on) {
+        public static bool SetPrivilege(string name, bool on) {
             IntPtr t;
             if (!OpenProcessToken(GetCurrentProcess(), 0x28, out t)) throw new Win32Exception();
             try {
                 Tp n = new Tp(); Tp old; int ret; n.Count = 1; n.Attr = on ? 2 : 0;
-                if (!LookupPrivilegeValue(null, "SeBackupPrivilege", out n.Luid)) throw new Win32Exception();
+                if (!LookupPrivilegeValue(null, name, out n.Luid)) throw new Win32Exception();
                 if (!AdjustTokenPrivileges(t, false, ref n, Marshal.SizeOf(typeof(Tp)), out old, out ret)) throw new Win32Exception();
                 return old.Count == 1 && (old.Attr & 2) != 0;
             } finally { CloseHandle(t); }
+        }
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetFileSecurity(string path, int info, byte[] sd);
+        // Needs only the right to write the ACL. The .NET method also reads it.
+        public static void WriteDacl(string path, byte[] sd) {
+            if (!SetFileSecurity(path, 4, sd)) throw new Win32Exception();
         }
     }
 }
 '@
     }
-    $script:HadBackupPrivilege = [FabriqTests.BackupPrivilege]::Set($false)
+    $script:HadPrivilege = @{}
+    foreach ($name in 'SeBackupPrivilege', 'SeRestorePrivilege') {
+        $script:HadPrivilege[$name] = [FabriqTests.AclAccess]::SetPrivilege($name, $false)
+    }
 
     # Everyone=S-1-1-0, Users=S-1-5-32-545, Guests=S-1-5-32-546, OWNER RIGHTS=S-1-3-4
     $script:Me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -118,7 +127,9 @@ namespace FabriqTests {
 }
 
 AfterAll {
-    if ($script:HadBackupPrivilege) { [void][FabriqTests.BackupPrivilege]::Set($true) }
+    foreach ($name in @($script:HadPrivilege.Keys)) {
+        if ($script:HadPrivilege[$name]) { [void][FabriqTests.AclAccess]::SetPrivilege($name, $true) }
+    }
 }
 
 Describe 'acl_config' {
@@ -153,10 +164,9 @@ Describe 'acl_config' {
         # icacls cannot reset what it cannot read, so write a new ACL first.
         foreach ($path in "$($script:T)\new", "$($script:T)\plain\a.txt") {
             if (-not (Test-Path -LiteralPath $path)) { continue }
-            $item = Get-Item -LiteralPath $path -Force
-            $acl = if ($item.PSIsContainer) { New-Object System.Security.AccessControl.DirectorySecurity } else { New-Object System.Security.AccessControl.FileSecurity }
+            $acl = New-Object System.Security.AccessControl.FileSecurity
             $acl.SetSecurityDescriptorSddlForm("D:(A;;FA;;;$($script:Me))", 'Access')
-            $item.SetAccessControl($acl)
+            [FabriqTests.AclAccess]::WriteDacl($path, $acl.GetSecurityDescriptorBinaryForm())
         }
         cmd /c "icacls `"$($script:Base)`" /reset /T /C /Q >nul 2>&1"
         Get-Leftovers | Should -Be 0
@@ -374,6 +384,18 @@ Describe 'acl_config' {
         (Invoke-Acl backup "1,$($script:T)").Status | Should -Be 'Cancelled'
         Test-Path -LiteralPath "$($script:Module)\backup" | Should -BeFalse
         New-Item -ItemType Directory "$($script:Module)\backup" | Out-Null
+    }
+
+    It 'reads the exit code however early icacls ends' {
+        # Start-Process gives no exit code when it hands the process over late.
+        # It happens by chance on a slow computer.
+        function Start-Process {
+            $p = Microsoft.PowerShell.Management\Start-Process @args
+            Start-Sleep -Milliseconds 500
+            $p
+        }
+        (Invoke-Acl backup "1,$($script:T)\plain").Status | Should -Be 'Success'
+        (Invoke-Acl restore "1,$($script:T)\plain").Verified | Should -BeTrue
     }
 
     It 'refuses to delete anything but one folder below the base' {
