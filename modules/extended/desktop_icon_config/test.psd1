@@ -9,11 +9,11 @@
             context = 'interactive'; winrmSafe = $true; reboot = $false; secrets = $false
             envelope = @{ autopilot = $true; selected = @{}; passphrase = ''; segment = '' }
             fixture = @()   # reads HKCU Shell\Bags\1\Desktop -> needs a logged-on user (session-b); restore needs the backup
-            expect = @{ status = @('Success','Skipped'); verified = 'any' }
+            expect = @{ status = @('Success'); verified = 'True' }
             oracle = @{ type = 'self-verified' }
             idempotent = @{ secondRun = 'Success' }
             cleanup = 'none'
-            notes = 'Tests desktop_icon_backup in the interactive session (HKCU). Skipped if the Bags key is absent.'
+            notes = 'Tests desktop_icon_backup in the interactive session (HKCU). Error if no icon layout has been saved yet.'
         }
     )
 }

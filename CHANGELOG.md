@@ -16,6 +16,15 @@
 ## [Unreleased]
 
 ### Changed
+- modules/extended/desktop_icon_config (v1.1.0 → v1.2.0 / MINOR): **復元したアイコンの配置が、サインアウトや再起動で元に戻る問題を修正**。
+  エクスプローラーは今の配置を覚えていて、サインアウトのときに、復元した値へ上書きしていた。結果は Success だった。
+  - **動作の変更**: 復元の最後に、エクスプローラーを強制終了して起動し直す。配置はすぐに反映され、サインアウトは不要になった。
+    タスクバーが一瞬消え、開いているフォルダーの窓は閉じる。起動し直せなかったときは Success・Verified=False。
+  - 保存と復元の前に .reg の中身を確かめる。途中で切れたファイル、配置の値（IconLayouts）がないファイル、別のキーが
+    入ったファイルは、Success ではなく Error にし、何も変更しない。復元の後は、レジストリを読み返して比べる。
+  - 最新の控えは、更新日時ではなく、ファイル名の日時で決める。今までの控えもそのまま使える。
+  - fabriq のフォルダー名に `[ ]` があると、控えが見つからない問題を修正。
+  - テスト tests/modules/desktop_icon_config/BackupRestore.tests.ps1 を追加。
 - modules/standard/evidence_config (v1.9.0 → v1.10.0 / MINOR): **実行ユーザーの RSoP データがない PC で、24 番（Group Policy Report）が
   失敗して AutoPilot が止まる問題を修正**。Sysprep のあとの PC で、`gpresult /h` が 0 を返すのにファイルを作らないことがあった。
   このときだけ `gpresult /scope computer /h` で取り直し、コンピュータ側だけを記録する。
