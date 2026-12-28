@@ -359,6 +359,78 @@ function Merge-PolEntries {
 }
 
 # ----------------------------------------
+# Position of DeleteAllValues
+# ----------------------------------------
+# Windows applies the entries from top to bottom, so a **delvals. entry also
+# deletes the values that stand before it under the same key.
+
+# Identities whose position defeats their purpose, as a lookup table:
+#   DeleteAllValues with other entries of its key before it
+#   Set with the DeleteAllValues of its key after it
+# With duplicates, the last one counts.
+function Get-PolMisorderedIdentities {
+    param($Entries)
+    $bad = @{}
+    $all = @($Entries)
+
+    $lastDeleteAll = @{}
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        if ($null -ne $all[$i] -and "$($all[$i].ValueName)" -ieq '**delvals.') {
+            $lastDeleteAll[$all[$i].Key.Trim('\').ToLowerInvariant()] = $i
+        }
+    }
+    if ($lastDeleteAll.Count -eq 0) { return $bad }
+
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        $e = $all[$i]
+        if ($null -eq $e) { continue }
+        $key = $e.Key.Trim('\').ToLowerInvariant()
+        if (-not $lastDeleteAll.ContainsKey($key)) { continue }
+        $action = Get-PolEntryAction -Entry $e
+        if ($action -eq 'DeleteAllValues') { continue }
+
+        $before = $i -lt $lastDeleteAll[$key]
+        if ($before) { $bad[(Get-PolEntryIdentity -Key $e.Key -ValueName '**delvals.')] = $true }
+        if ($action -eq 'Set') {
+            $id = Get-PolEntryIdentity -Key $e.Key -ValueName $e.ValueName
+            if ($before) { $bad[$id] = $true } else { $bad.Remove($id) }
+        }
+    }
+    return $bad
+}
+
+# Moves the DeleteAllValues entry of each given key in front of the other
+# entries of that key. All other entries keep their order.
+function Move-PolDeleteAllFirst {
+    param(
+        $Entries,
+        [string[]]$Keys = @()
+    )
+    $wanted = @{}
+    foreach ($k in @($Keys)) { if ($k) { $wanted[$k.Trim('\').ToLowerInvariant()] = $true } }
+
+    $front = @{}
+    foreach ($e in @($Entries)) {
+        if ($null -eq $e -or "$($e.ValueName)" -ine '**delvals.') { continue }
+        $key = $e.Key.Trim('\').ToLowerInvariant()
+        if ($wanted.ContainsKey($key)) { $front[$key] = $e }
+    }
+
+    $result = New-Object System.Collections.Generic.List[object]
+    $placed = @{}
+    foreach ($e in @($Entries)) {
+        if ($null -eq $e) { continue }
+        $key = $e.Key.Trim('\').ToLowerInvariant()
+        if ($front.ContainsKey($key)) {
+            if (-not $placed.ContainsKey($key)) { $result.Add($front[$key]); $placed[$key] = $true }
+            if ("$($e.ValueName)" -ieq '**delvals.') { continue }
+        }
+        $result.Add($e)
+    }
+    return $result.ToArray()   # plain array - callers wrap with @()
+}
+
+# ----------------------------------------
 # gpt.ini version bookkeeping
 # ----------------------------------------
 # Version is a 32-bit counter: low 16 bits = Machine, high 16 bits = User.

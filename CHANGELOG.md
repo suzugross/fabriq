@@ -112,6 +112,12 @@
   既定プロファイルにも書くが、初回サインインで上書きされ、新規ユーザーには残らなかった。
 
 ### Fixed
+- modules/standard/gpo_config (v0.2.1 → v0.2.2 / PATCH): **`DeleteAllValues` が同じキーの `Set` の後ろに書かれると、`Set` した値まで
+  消えていた**。Windows は Registry.pol を上から順に処理する。CSV での行の順番が逆のとき、`Set` を適用したあとで
+  `DeleteAllValues` を足したときに起きた。User の行では、消えるのに Verified=True になっていた。
+  - `DeleteAllValues` を、いつも同じキーの先頭に書く。すでに並びが悪い PC は、流し直すと直る。
+  - Post-Apply Verification で、並びも確かめる。
+  - テスト tests/modules/gpo_config/PolFile.tests.ps1 にケースを追加。
 - modules/standard/gpo_config (v0.2.0 → v0.2.1 / PATCH): **同じキーに `DeleteAllValues` と `Set` の行があると、正しく適用できても
   Verified=False になっていた**（Machine の行だけ）。`Set` で入れた値を消し残りと数えていた。同じキーの `Set` の行にない値が
   残っているときだけ、不一致にする。

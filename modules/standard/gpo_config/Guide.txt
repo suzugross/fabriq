@@ -24,7 +24,9 @@
                  Unmanage は通常必須だが、空欄にすると CreateKey で作ったキーのみエントリを外す）
   Action       : Set             = 値を設定する
                  Delete          = 値を削除する（ポリシーとして「削除」を管理し続ける）
-                 DeleteAllValues = キー配下の全値を削除する
+                 DeleteAllValues = キー配下の全値を削除する。同じキーの Set の行と一緒に
+                                   使うと、先に全値を削除してから Set の値を入れる
+                                   （CSV での行の順番は関係ない）
                  CreateKey       = キーのみ作成する
                  Unmanage        = ポリシーから外す（gpedit の「未構成」相当。
                                    Registry.pol から該当エントリを除去し、次回の
@@ -70,11 +72,18 @@
   CSV に無いエントリは Registry.pol に残ります（既存のローカルポリシーを壊しません）。
   同じキー・同じ値名に対する Set と Delete は互いに置き換わります。
   「未構成」に戻したい場合は Action=Unmanage の行を書きます。
+  一覧の値を減らすときも同じです。CSV から Set の行を消すだけでは値が残ります。
+  DeleteAllValues の行があっても、Registry.pol に残っている Set の値は消えません。
+  Machine では Verified=False になりますが、User では検出できません。
+  gpo_backup の CSV にも注意が要ります。元の PC で DeleteAllValues が同じキーの
+  Set より後ろにあると、元の PC では消えている値も、適用先では設定されます。
 
 ■ 冪等性
   行の内容が既に Registry.pol に含まれていれば [Skip] となり、Scope 内に変更が
-  無ければファイルも版数も更新しません。gpupdate は有効行がある限り毎回実行します
-  （レジストリ側が手で変更されていても正しい状態に戻すため）。
+  無ければファイルも版数も更新しません。内容が同じでも、DeleteAllValues が同じキーの
+  ほかの項目より後ろにあるときは [Change] (order only) とし、並べ直します。
+  gpupdate は有効行がある限り毎回実行します（レジストリ側が手で変更されていても
+  正しい状態に戻すため）。
 
 ■ Post-Apply Verification
   Machine 行 : Registry.pol の再読込一致 + HKLM の読み返し一致

@@ -14,6 +14,9 @@
 #   entries not listed in the CSV are left untouched. Action=Unmanage
 #   removes an entry (= "Not Configured"); Group Policy then cleans up the
 #   registry value on the next refresh.
+# - DeleteAllValues is always written in front of the other entries of its
+#   key, whatever the row order: Windows applies the entries from top to
+#   bottom, so it would delete the values that are set before it.
 # - Machine rows are verified twice (Registry.pol + HKLM read-back).
 #   User rows are verified against Registry.pol only (user policy is
 #   applied per user at logon); the HKCU state is shown for information.
@@ -211,6 +214,7 @@ foreach ($scopeName in @('Machine', 'User')) {
         PolPath    = $polPath
         Existing   = $existing
         Index      = $index
+        Misordered = (Get-PolMisorderedIdentities -Entries $existing)
         Rows       = $rows
         GpupdateOk = $null
     }
@@ -234,9 +238,12 @@ foreach ($row in $plan) {
     else {
         $isCurrent = ($null -ne $cur) -and (Test-PolEntryEqual -A $cur -B $row.Entry)
     }
+    # Same content, but DeleteAllValues would delete the values set before it
+    $wrongOrder = $isCurrent -and $scopes[$row.Scope].Misordered.ContainsKey($row.Identity)
+    if ($wrongOrder) { $isCurrent = $false }
     $row.State = if ($isCurrent) { 'Current' } else { 'Change' }
 
-    $marker = if ($isCurrent) { "[Current]" } else { "[Change]" }
+    $marker = if ($isCurrent) { "[Current]" } elseif ($wrongOrder) { "[Change] (order only)" } else { "[Change]" }
     $markerColor = if ($isCurrent) { "Gray" } else { "White" }
 
     Write-Host "$($row.Label)  $marker" -ForegroundColor $markerColor
@@ -311,7 +318,10 @@ foreach ($scope in $scopes.Values) {
 
         $removeIds    = @($changeRows | ForEach-Object { $_.Identity })
         $applyEntries = @($changeRows | Where-Object { $null -ne $_.Entry } | ForEach-Object { $_.Entry })
-        $merged = Merge-PolEntries -Existing $scope.Existing -RemoveIdentities $removeIds -Apply $applyEntries
+        $merged = @(Merge-PolEntries -Existing $scope.Existing -RemoveIdentities $removeIds -Apply $applyEntries)
+        # Whatever the row order: first delete the values of a key, then set them
+        $deleteAllKeys = @($scope.Rows | Where-Object { $_.Action -eq 'DeleteAllValues' } | ForEach-Object { $_.KeyPath })
+        $merged = @(Move-PolDeleteAllFirst -Entries $merged -Keys $deleteAllKeys)
 
         Write-Host "  -> Writing Registry.pol ($(@($merged).Count) entries)" -ForegroundColor Gray
         Write-PolFile -Path $scope.PolPath -Entries $merged
@@ -374,6 +384,7 @@ foreach ($scope in $scopes.Values) {
     try { $reread = @(Read-PolFile -Path $scope.PolPath) } catch { $rereadOk = $false; Show-Error "Cannot re-read $($scope.Name) Registry.pol: $($_.Exception.Message)" }
     $index = @{}
     foreach ($e in $reread) { $index[(Get-PolEntryIdentity -Key $e.Key -ValueName $e.ValueName)] = $e }
+    $misordered = Get-PolMisorderedIdentities -Entries $reread
 
     foreach ($row in $scope.Rows) {
         $cur = $index[$row.Identity]
@@ -381,7 +392,8 @@ foreach ($scope in $scopes.Values) {
             $polOk = $rereadOk -and ($null -eq $cur)
         }
         else {
-            $polOk = $rereadOk -and ($null -ne $cur) -and (Test-PolEntryEqual -A $cur -B $row.Entry)
+            $polOk = $rereadOk -and ($null -ne $cur) -and (Test-PolEntryEqual -A $cur -B $row.Entry) -and
+                -not $misordered.ContainsKey($row.Identity)
         }
 
         $regOk = $null

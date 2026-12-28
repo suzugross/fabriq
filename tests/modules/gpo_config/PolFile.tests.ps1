@@ -321,3 +321,61 @@ Describe 'Test-PolEntryRegistryState: DeleteAllValues' {
         Test-PolEntryRegistryState -Entry $script:Entry -Action 'DeleteAllValues' -Hive 'HKCU' -SetValueNames @() | Should -BeFalse
     }
 }
+
+Describe 'Position of DeleteAllValues' {
+
+    BeforeAll {
+        # 'K:*' = DeleteAllValues of key K, 'K:-a' = Delete a, 'K:a' = Set a, 'K:' = CreateKey
+        function New-Entries([string[]]$Spec) {
+            foreach ($s in $Spec) {
+                $key, $name = $s -split ':', 2
+                if ($name -eq '*')            { ConvertTo-PolEntryFromAction -Key $key -Action 'DeleteAllValues' }
+                elseif ($name -eq '')         { ConvertTo-PolEntryFromAction -Key $key -Action 'CreateKey' }
+                elseif ($name -like '-*')     { ConvertTo-PolEntryFromAction -Key $key -ValueName $name.Substring(1) -Action 'Delete' }
+                else                          { ConvertTo-PolEntryFromAction -Key $key -ValueName $name -Action 'Set' -Type 'REG_SZ' -Value 'x' }
+            }
+        }
+        function Show-Entries($Entries) { @($Entries | ForEach-Object { "$($_.Key):$($_.ValueName -replace '^\*\*delvals\.$', '*' -replace '^\*\*del\.', '-')" }) -join ' ' }
+    }
+
+    It 'finds what stands on the wrong side of DeleteAllValues: <Spec>' -TestCases @(
+        @{ Spec = '';                       Bad = '' }
+        @{ Spec = 'K:a K:b';                Bad = '' }
+        @{ Spec = 'K:* K:a K:b';            Bad = '' }
+        @{ Spec = 'K:a K:* K:b';            Bad = 'k|**delvals. k|a' }
+        @{ Spec = 'K:A k\:*';               Bad = 'k|**delvals. k|a' }
+        @{ Spec = 'K:-a K:*';               Bad = 'k|**delvals.' }
+        @{ Spec = 'K:a K:* K:a';            Bad = 'k|**delvals.' }
+        @{ Spec = 'K:* K:a K:*';            Bad = 'k|**delvals. k|a' }
+        @{ Spec = 'K\Sub:a J:a K:* K:b';    Bad = '' }
+    ) {
+        param($Spec, $Bad)
+        $entries = @(New-Entries @($Spec -split ' ' | Where-Object { $_ }))
+        (@((Get-PolMisorderedIdentities -Entries $entries).Keys | Sort-Object) -join ' ') | Should -Be (@($Bad -split ' ' | Sort-Object) -join ' ')
+    }
+
+    It 'moves DeleteAllValues to the front of its key: <Spec>' -TestCases @(
+        @{ Spec = 'K:a K:b K:*';            Want = 'K:* K:a K:b' }
+        @{ Spec = 'J:a K:a J:b K:* K:b';    Want = 'J:a K:* K:a J:b K:b' }
+        @{ Spec = 'K:* K:a';                Want = 'K:* K:a' }
+        @{ Spec = 'K:a K:* K:b K:*';        Want = 'K:* K:a K:b' }
+        @{ Spec = 'J:a J:* K:a K:*';        Want = 'J:a J:* K:* K:a' }
+        @{ Spec = 'K:a K:b';                Want = 'K:a K:b' }
+    ) {
+        param($Spec, $Want)
+        $moved = @(Move-PolDeleteAllFirst -Entries @(New-Entries ($Spec -split ' ')) -Keys @('k\'))
+        Show-Entries $moved | Should -Be $Want
+        # Nothing is left to do for the key on the next run
+        @((Get-PolMisorderedIdentities -Entries $moved).Keys | Where-Object { $_ -like 'k|*' }).Count | Should -Be 0
+    }
+
+    It 'returns an empty array for no entries' {
+        @(Move-PolDeleteAllFirst -Entries @() -Keys @('K')).Count | Should -Be 0
+    }
+
+    It 'a Set row that is applied again lands after a DeleteAllValues that no row names' {
+        $merged = @(Merge-PolEntries -Existing @(New-Entries @('K:a', 'K:*')) -Apply @(New-Entries @('K:a')))
+        Show-Entries $merged | Should -Be 'K:* K:a'
+        (Get-PolMisorderedIdentities -Entries $merged).Count | Should -Be 0
+    }
+}
