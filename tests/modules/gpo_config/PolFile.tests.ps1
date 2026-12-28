@@ -272,3 +272,52 @@ Describe 'Update-GptIniVersion' {
         (Update-GptIniVersion -Path $p -Scope 'Machine').New | Should -Be 0
     }
 }
+
+Describe 'Test-PolEntryRegistryState: DeleteAllValues' {
+
+    # Uses real values under a throwaway HKCU key.
+    BeforeEach {
+        $script:Key = "Software\FabriqTest_$([guid]::NewGuid().ToString('N'))"
+        $script:Reg = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($script:Key)
+        $script:Entry = ConvertTo-PolEntryFromAction -Key $script:Key -Action 'DeleteAllValues'
+        $script:Rows = @(
+            [PSCustomObject]@{ Action = 'DeleteAllValues'; KeyPath = $script:Key; ValueName = '' }
+            [PSCustomObject]@{ Action = 'Set'; KeyPath = $script:Key.ToUpperInvariant(); ValueName = 'One' }
+            [PSCustomObject]@{ Action = 'Set'; KeyPath = $script:Key; ValueName = '2' }
+            [PSCustomObject]@{ Action = 'Delete'; KeyPath = $script:Key; ValueName = 'Deleted' }
+            [PSCustomObject]@{ Action = 'Set'; KeyPath = "$($script:Key)\Sub"; ValueName = 'OtherKey' }
+        )
+    }
+    AfterEach {
+        $script:Reg.Close()
+        if ($script:Key -match '^Software\\FabriqTest_[0-9a-f]{32}$') {
+            [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($script:Key, $false)
+        }
+    }
+
+    It 'takes only the names of Set rows for the same key' {
+        @(Get-PolSetValueNames -Rows $script:Rows -KeyPath $script:Key) | Should -Be @('One', '2')
+        @(Get-PolSetValueNames -Rows $script:Rows -KeyPath 'Software\None').Count | Should -Be 0
+    }
+
+    It 'passes when only the values of the Set rows are under the key' {
+        $script:Reg.SetValue('one', 'a'); $script:Reg.SetValue('2', 'b')
+        $names = @(Get-PolSetValueNames -Rows $script:Rows -KeyPath $script:Key)
+        Test-PolEntryRegistryState -Entry $script:Entry -Action 'DeleteAllValues' -Hive 'HKCU' -SetValueNames $names | Should -BeTrue
+    }
+
+    It 'fails when a value that no Set row names is left: <Left>' -TestCases @(
+        @{ Left = 'Old' }, @{ Left = 'Deleted' }, @{ Left = 'OtherKey' }, @{ Left = '' }
+    ) {
+        param($Left)
+        $script:Reg.SetValue('One', 'a'); $script:Reg.SetValue($Left, 'x')
+        $names = @(Get-PolSetValueNames -Rows $script:Rows -KeyPath $script:Key)
+        Test-PolEntryRegistryState -Entry $script:Entry -Action 'DeleteAllValues' -Hive 'HKCU' -SetValueNames $names | Should -BeFalse
+    }
+
+    It 'without Set rows, passes only when the key is empty' {
+        Test-PolEntryRegistryState -Entry $script:Entry -Action 'DeleteAllValues' -Hive 'HKCU' -SetValueNames @() | Should -BeTrue
+        $script:Reg.SetValue('One', 'a')
+        Test-PolEntryRegistryState -Entry $script:Entry -Action 'DeleteAllValues' -Hive 'HKCU' -SetValueNames @() | Should -BeFalse
+    }
+}

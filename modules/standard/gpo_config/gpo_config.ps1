@@ -387,11 +387,14 @@ foreach ($scope in $scopes.Values) {
         $regOk = $null
         $hkcuNote = ''
         if ($row.Action -ne 'Unmanage') {
+            # The names come from the CSV rows, not from Registry.pol: a value
+            # that an older list left in Registry.pol must still be reported.
+            $setNames = @(Get-PolSetValueNames -Rows $scope.Rows -KeyPath $row.KeyPath)
             if ($scope.Name -eq 'Machine') {
-                $regOk = Test-PolEntryRegistryState -Entry $row.Entry -Action $row.Action -Hive 'HKLM'
+                $regOk = Test-PolEntryRegistryState -Entry $row.Entry -Action $row.Action -Hive 'HKLM' -SetValueNames $setNames
             }
             else {
-                $hkcuState = Test-PolEntryRegistryState -Entry $row.Entry -Action $row.Action -Hive 'HKCU'
+                $hkcuState = Test-PolEntryRegistryState -Entry $row.Entry -Action $row.Action -Hive 'HKCU' -SetValueNames $setNames
                 $hkcuNote = if ($hkcuState) { " (HKCU of current user: applied)" } else { " (HKCU of current user: not yet applied - user policy lands per user at logon)" }
             }
         }

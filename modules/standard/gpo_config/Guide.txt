@@ -81,6 +81,8 @@
   User 行    : Registry.pol の再読込一致（ユーザーポリシーは各ユーザーのログオン時に
                適用されるため、受理されたことを検証します）。現在ユーザーの HKCU の
                状態は参考として表示します
+  DeleteAllValues 行: 同じキーの Set 行（CSV の有効な行）が入れる値は、残りと数えません。
+               それ以外の値が残っていれば不一致です
   Unmanage 行: Registry.pol から消えていること
   全件一致時のみ -Verified=$true。1 件でも不一致があれば -Verified=$false。
 

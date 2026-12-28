@@ -433,13 +433,30 @@ function Update-GptIniVersion {
 # ----------------------------------------
 # Registry read-back (post-apply verification)
 # ----------------------------------------
+# Names of the values that Action=Set rows put under a key. Pass the rows of
+# one scope: a Machine row says nothing about the same key in HKCU.
+function Get-PolSetValueNames {
+    param(
+        $Rows,
+        [Parameter(Mandatory)][string]$KeyPath
+    )
+    $key = $KeyPath.Trim('\')
+    foreach ($row in @($Rows)) {
+        if ($null -ne $row -and $row.Action -eq 'Set' -and "$($row.KeyPath)".Trim('\') -eq $key) { [string]$row.ValueName }
+    }
+}
+
 # Compares the live registry with what the policy entry demands.
 # Returns $true when the registry already reflects the entry.
+# -SetValueNames (DeleteAllValues only): values that Set rows put under the
+# same key. They are not leftovers; their own rows check that they are there
+# and hold the right data.
 function Test-PolEntryRegistryState {
     param(
         [Parameter(Mandatory)]$Entry,
         [Parameter(Mandatory)][string]$Action,
-        [Parameter(Mandatory)][ValidateSet('HKLM','HKCU')][string]$Hive
+        [Parameter(Mandatory)][ValidateSet('HKLM','HKCU')][string]$Hive,
+        [string[]]$SetValueNames = @()
     )
     $root = if ($Hive -eq 'HKLM') { [Microsoft.Win32.Registry]::LocalMachine } else { [Microsoft.Win32.Registry]::CurrentUser }
     $sub = $null
@@ -447,7 +464,10 @@ function Test-PolEntryRegistryState {
         $sub = $root.OpenSubKey($Entry.Key.Trim('\'), $false)
         switch ($Action) {
             'CreateKey'       { return ($null -ne $sub) }
-            'DeleteAllValues' { if ($null -eq $sub) { return $true }; return (@($sub.GetValueNames()).Count -eq 0) }
+            'DeleteAllValues' {
+                if ($null -eq $sub) { return $true }
+                return (@($sub.GetValueNames() | Where-Object { $SetValueNames -notcontains $_ }).Count -eq 0)
+            }
             'Delete' {
                 if ($null -eq $sub) { return $true }
                 $name = "$($Entry.ValueName)" -replace '^\*\*del\.', ''
