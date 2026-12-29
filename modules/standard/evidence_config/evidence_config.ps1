@@ -1603,8 +1603,11 @@ Close-Section -Status $sectionStatus -Reason $sectionReason
 #   - subscription detected + Provisioned vNext present -> Success
 #   - subscription detected + no Provisioned vNext      -> Partial
 #     (typical at kitting time when end-user has not signed in)
-#   - VL/buy-once + OSPP Grace/Notifications            -> Failed
-#   - VL/buy-once + OSPP Licensed                       -> Success
+#   - VL/buy-once + every OSPP LICENSE STATUS LICENSED  -> Success
+#   - VL/buy-once + no product key installed            -> Failed
+#   - VL/buy-once + any other OSPP status (grace, ...)  -> Failed
+#   - VL/buy-once + OSPP.vbs missing or unreadable      -> Failed
+#     (these are verdicts, not collection failures: not added to $failCount)
 #   - Office not installed                              -> Success (text only)
 # ----------------------------------------
 if (Test-SectionEnabled "22") {
@@ -1622,6 +1625,21 @@ function Test-OfficeSubscriptionSku {
     if ($ProductReleaseIds -match '(?i)(O365|M365).*Retail') { return $true }
     if ($ProductReleaseIds -match '(?i)^(O365EduCloudRetail|OneNoteFreeRetail)$') { return $true }
     return $false
+}
+
+# Read the activation state from the text of OSPP.vbs /dstatus. Only an explicit
+# LICENSED status counts as licensed: text without any status line (no key,
+# script error, empty output) must never pass.
+function Get-OsppActivationState {
+    param([string]$DstatusText)
+    $statuses = @([regex]::Matches($DstatusText, '(?im)^[ \t]*LICENSE STATUS:[ \t]*(.+?)\s*$') |
+        ForEach-Object { $_.Groups[1].Value.Trim('-', ' ', "`t") })
+    $state = if ($statuses.Count -gt 0) {
+        if (@($statuses | Where-Object { $_ -ne 'LICENSED' }).Count -eq 0) { 'Licensed' } else { 'NotLicensed' }
+    }
+    elseif ($DstatusText -match '(?i)No installed product keys detected') { 'NoKey' }
+    else { 'Unknown' }
+    return @{ State = $state; Statuses = (@($statuses | Select-Object -Unique) -join ', ') }
 }
 
 # Decode a vNext license file. Files are UTF-16LE without BOM, containing
@@ -1655,6 +1673,7 @@ function Read-VnextLicenseFile {
 $productReleaseIds = $null
 $isSubscription    = $false
 $osppShowsGrace    = $false
+$osppOutput        = ''
 
 try {
     # 22a. Click-to-Run configuration registry
@@ -1846,14 +1865,31 @@ try {
     }
     elseif ($null -ne $productReleaseIds) {
         # VL or one-time Retail (non-subscription)
+        # The CONCLUSION lines are read by other tools: do not reword them.
+        $ospp = Get-OsppActivationState -DstatusText $osppOutput
         if ($osppShowsGrace) {
             Out-Log "  WARNING: OSPP shows Grace/Notifications and this is NOT a subscription SKU."
             Out-Log "           This indicates a real activation failure for VL/buy-once Office."
-            $sectionStatus = 'Failed'
-            $sectionReason = "OSPP reports Grace/Notifications for non-subscription Office SKU ($productReleaseIds)"
         }
-        else {
-            Out-Log "  CONCLUSION: VL/buy-once Office, OSPP appears licensed."
+        switch ($ospp.State) {
+            'Licensed' {
+                Out-Log "  CONCLUSION: VL/buy-once Office, OSPP appears licensed."
+            }
+            'NoKey' {
+                Out-Log "  CONCLUSION: VL/buy-once Office, no product key installed."
+                $sectionStatus = 'Failed'
+                $sectionReason = "No Office product key installed ($productReleaseIds)"
+            }
+            'NotLicensed' {
+                Out-Log "  CONCLUSION: VL/buy-once Office, activation required (OSPP status: $($ospp.Statuses))."
+                $sectionStatus = 'Failed'
+                $sectionReason = "Office activation required, OSPP status: $($ospp.Statuses) ($productReleaseIds)"
+            }
+            default {
+                Out-Log "  CONCLUSION: VL/buy-once Office, activation status could not be read."
+                $sectionStatus = 'Failed'
+                $sectionReason = "Office activation status could not be read from OSPP.vbs ($productReleaseIds)"
+            }
         }
     }
     else {

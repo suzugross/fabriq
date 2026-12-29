@@ -86,17 +86,24 @@ evidence_list.csv（v1.7.0 以降）
        - C2R + OSPP + vNext を突き合わせて以下の verdict を出力:
          * subscription 検出 + Provisioned vNext あり → LICENSED
          * subscription 検出 + vNext 0 件 → "End-user not signed in yet"
-         * VL/買い切り + OSPP Grace → 真のアクティベーション失敗
-         * VL/買い切り + OSPP Licensed → LICENSED
+         * VL/買い切り（※v1.11.0 で LICENSE STATUS の行で判定するように変更）
+             すべて LICENSED      → "OSPP appears licensed."
+             キーなし             → "no product key installed."
+             それ以外の状態がある → "activation required (OSPP status: ...)."
+             状態を読めない       → "activation status could not be read."
    - manifest §22 status:
        * Success: subscription + Provisioned あり / VL Licensed /
                   Office 未インストール
        * Partial: subscription + vNext 0 件
                   reason="M365 subscription installed but no Provisioned
                   vNext license found (end-user sign-in pending)"
-       * Failed:  VL/買い切り + OSPP Grace
-                  reason="OSPP reports Grace/Notifications for non-
-                  subscription Office SKU"
+       * Failed:  VL/買い切りで、上の "OSPP appears licensed." 以外
+                  （猶予期間中、一部の製品だけ認証済みの場合も含む）。
+                  収集の失敗には数えないので、モジュールの結果は変わらない。
+                  reason は "No Office product key installed" /
+                  "Office activation required, OSPP status: ..." /
+                  "Office activation status could not be read from OSPP.vbs"
+                  のどれか（後ろに製品名が付く）
    - 既知の挙動: M365 subscription インストーラは OSPP に「飾りキー」
      (例: 末尾 3RQ6B) を残し、サインイン後は更新しないため、OSPP は
      必ず Grace 期限切れ表示になる。これは正常で、22d で「subscription

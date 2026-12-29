@@ -23,6 +23,13 @@
   - テスト tests/operator/PinMasking.tests.ps1 を追加。
 
 ### Changed
+- modules/standard/evidence_config (v1.10.0 → v1.11.0 / MINOR): **認証されていない Office が、22 番（Office License）で「licensed」になる
+  問題を修正**。`NOTIFICATIONS` がないだけで licensed としていたため、キーがないとき、猶予期間中、OSPP.vbs を読めないときも合格に
+  なっていた。`LICENSE STATUS` がすべて `LICENSED` のときだけ licensed とする（サブスクリプション版の判定は変わらない）。
+  - 結論の文は、licensed のときは今までと同じ。ほかに `CONCLUSION: VL/buy-once Office, ` に続けて `no product key installed.`、
+    `activation required (OSPP status: ...).`、`activation status could not be read.` の 3 つを追加。
+  - **動作の変更**: この 3 つのとき、manifest の 22 番は Failed になる（files は空）。収集の失敗には数えないので、モジュールの結果は変わらない。
+  - テスト tests/modules/evidence_config/OfficeLicense.tests.ps1 を追加。
 - modules/extended/desktop_icon_config (v1.1.0 → v1.2.0 / MINOR): **復元したアイコンの配置が、サインアウトや再起動で元に戻る問題を修正**。
   エクスプローラーは今の配置を覚えていて、サインアウトのときに、復元した値へ上書きしていた。結果は Success だった。
   - **動作の変更**: 復元の最後に、エクスプローラーを強制終了して起動し直す。配置はすぐに反映され、サインアウトは不要になった。
