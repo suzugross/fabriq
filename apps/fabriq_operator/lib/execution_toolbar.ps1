@@ -65,7 +65,8 @@ function Get-FabriqHostInfoFromEnv {
     return @{
         Hostname    = $env:SELECTED_NEW_PCNAME
         KanriNo     = $env:SELECTED_KANRI_NO
-        Pin         = $env:SELECTED_PIN
+        # Never the value: the panel is captured in evidence screenshots.
+        Pin         = $(if ([string]::IsNullOrWhiteSpace($env:SELECTED_PIN)) { '' } else { '(set)' })
         EthIP       = $env:SELECTED_ETH_IP
         EthSubnet   = $env:SELECTED_ETH_SUBNET
         EthGateway  = $env:SELECTED_ETH_GATEWAY
@@ -541,7 +542,8 @@ function Show-ExecutionToolbar {
                     $pcText += "ID:        $($hi.KanriNo)`r`n"
                 }
                 if (-not [string]::IsNullOrWhiteSpace([string]$hi.Pin)) {
-                    $pcText += "PIN:       $($hi.Pin)`r`n"
+                    # Fixed text on purpose: this panel is captured in evidence screenshots.
+                    $pcText += "PIN:       (set)`r`n"
                 }
                 if ($pcText) { $pcText += "`r`n" }
 

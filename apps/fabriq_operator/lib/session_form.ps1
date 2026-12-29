@@ -60,6 +60,14 @@ function Get-SessionHostCandidates {
     return $matched
 }
 
+function Get-SessionPinLabel {
+    # Text for the Pin column: says that a PIN exists, never the value.
+    # __SELF__ is not supported for Pin and resolves to empty at Start.
+    param([string]$Pin)
+    if ([string]::IsNullOrWhiteSpace($Pin) -or $Pin -eq '__SELF__') { return '' }
+    return '(set)'
+}
+
 function Resolve-SessionHostSelection {
     # The host the session form treats as selected, or $null (Start Session
     # stays blocked). Empty search text falls back to the auto-detected host
@@ -382,7 +390,7 @@ function Show-SessionSetupForm {
                 $dispOld = if ($h.OldPCName  -eq '__SELF__') { $selfLabel } else { $h.OldPCName }
                 $dispNew = if ($h.NewPCName  -eq '__SELF__') { $selfLabel } else { $h.NewPCName }
                 $dispEth = if ($h.EthernetIP -eq '__SELF__') { $selfLabel } else { $h.EthernetIP }
-                $rowIdx = $hostGrid.Rows.Add($h.AdminID, $dispOld, $dispNew, $dispEth, $h.Pin)
+                $rowIdx = $hostGrid.Rows.Add($h.AdminID, $dispOld, $dispNew, $dispEth, (Get-SessionPinLabel -Pin $h.Pin))
                 if ($hasHostGroup) { $hostGrid.Rows[$rowIdx].Cells['HostGroup'].Value = "$($h.HostGroup)" }
                 $hostGrid.Rows[$rowIdx].Tag = $h
             }

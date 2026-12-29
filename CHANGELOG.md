@@ -15,6 +15,13 @@
 
 ## [Unreleased]
 
+### Security
+- apps/fabriq_operator: **hostlist.csv の Pin（BitLocker の PIN）を、画面に平文で出さないようにした**。Status Monitor の
+  「PC Info Comparison」に値が出ていて、モジュールごとの自動の写真（auto_capture）にも写っていた。値の代わりに `(set)` と出す。
+  - セッション開始画面のホスト一覧の Pin 列も `(set)` にする。BitLocker の設定に使う値は変わらない。
+  - 以前の版で撮った写真には PIN が残る。証跡を渡す前に確かめること。
+  - テスト tests/operator/PinMasking.tests.ps1 を追加。
+
 ### Changed
 - modules/extended/desktop_icon_config (v1.1.0 → v1.2.0 / MINOR): **復元したアイコンの配置が、サインアウトや再起動で元に戻る問題を修正**。
   エクスプローラーは今の配置を覚えていて、サインアウトのときに、復元した値へ上書きしていた。結果は Success だった。
